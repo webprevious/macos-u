@@ -1,0 +1,88 @@
+name: Build Windows & macOS Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    name: Build Windows (Win7-11 .exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Download bundled aria2c.exe (Windows)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path resources/bin/win | Out-Null
+          if (-not (Test-Path resources/bin/win/aria2c.exe)) {
+            Invoke-WebRequest -Uri "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip" -OutFile aria2.zip
+            Expand-Archive aria2.zip -DestinationPath aria2_tmp -Force
+            $exe = Get-ChildItem aria2_tmp -Filter aria2c.exe -Recurse | Select-Object -First 1
+            Copy-Item $exe.FullName resources/bin/win/aria2c.exe -Force
+          }
+      - name: Run unit tests
+        run: npm test
+      - name: Build Windows NSIS & Portable exe
+        run: npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            dist/*.exe
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }} .dmg & .pkg)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+            script: build:mac-arm64
+          - os: macos-13
+            arch: x64
+            script: build:mac-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Bundle standalone aria2c for macOS (skip dynamically-linked Homebrew binary so macOS 10.13-12 stays self-contained)
+        run: |
+          mkdir -p resources/bin/mac
+          # Try standalone static aria2c for macOS x64 (or keep empty to use built-in multi-range engine cleanly across macOS 10.13+)
+          if [ "${{ matrix.arch }}" = "x64" ]; then
+            curl -L -sS --max-time 60 -o aria2-mac.tar.bz2 "https://github.com/aria2/aria2/releases/download/release-1.35.0/aria2-1.35.0-osx-darwin.tar.bz2" || true
+            if [ -s aria2-mac.tar.bz2 ]; then
+              mkdir -p aria2_mac_tmp
+              tar -xjf aria2-mac.tar.bz2 -C aria2_mac_tmp || true
+              CAND="$(find aria2_mac_tmp -name aria2c -type f | head -n 1)"
+              if [ -n "$CAND" ] && ! otool -L "$CAND" | grep -qE '/opt/homebrew|/usr/local/opt'; then
+                cp "$CAND" resources/bin/mac/aria2c
+                chmod +x resources/bin/mac/aria2c
+                echo "Bundled standalone macOS aria2c"
+              fi
+            fi
+          fi
+          # Note: If resources/bin/mac/aria2c is absent or incompatible on any macOS version,
+          # downloader.js automatically uses the built-in multi-segment HTTP range downloader.
+      - name: Run unit tests
+        run: npm test
+      - name: Build macOS .dmg & .pkg
+        run: npm run ${{ matrix.script }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-installers
+          path: |
+            dist/*.dmg
+            dist/*.pkg

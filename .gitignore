@@ -1,0 +1,10 @@
+node_modules/
+dist/
+downloads/
+resources/bin/
+*.dmg
+*.aria2
+info.txt
+所有系统版本下载地址.txt
+.DS_Store
+Thumbs.db

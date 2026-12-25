@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>小果Mac启动盘 - 纯小白一键制作工具</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="36" height="36">
+            <defs>
+              <linearGradient id="logoGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#2997ff"/>
+                <stop offset="100%" stop-color="#0055d4"/>
+              </linearGradient>
+            </defs>
+            <rect width="40" height="40" rx="10" fill="url(#logoGrad)"/>
+            <rect x="11" y="13" width="18" height="17" rx="3.5" fill="#fff"/>
+            <rect x="14.5" y="7" width="11" height="6" rx="1.5" fill="#d8ebff"/>
+            <rect x="16.8" y="9" width="2" height="2" rx="0.5" fill="#0055d4"/>
+            <rect x="21.2" y="9" width="2" height="2" rx="0.5" fill="#0055d4"/>
+            <path d="M20 17.2c-2.2 0-3.8 1.6-3.8 3.9 0 2.3 1.7 4.7 3.1 4.7.5 0 .9-.3 1.5-.3.6 0 1 .3 1.5.3 1.3 0 2.9-2.2 2.9-4.2 0-1.6-1-2.5-2-2.7-.8-.1-1.5.3-2 .3-.5 0-1.1-.4-1.2-2z" fill="#0071e3"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">小果Mac启动盘 <span class="ver-pill" id="appVersion">v1.0.0</span></div>
+          <div class="brand-sub">纯小白专用 · 3步做出能开机的苹果系统启动 U 盘 / 移动硬盘</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="status-pill" id="engineBadge">下载引擎检测中...</span>
+        <span class="status-pill" id="adminBadge" style="display:none;"></span>
+        <button class="btn btn-ghost" id="btnTutorial">开机装系统教程</button>
+        <button class="btn btn-ghost" id="btnSettings">设置与更新</button>
+      </div>
+    </header>
+
+    <!-- Non-admin warning banner (Windows dev mode) -->
+    <div class="banner banner-danger" id="adminWarningBanner" style="display:none;">
+      <strong>⚠️ 当前未使用管理员权限运行：</strong>Windows 写盘需要管理员权限，请关闭软件后右键选择「以管理员身份运行」。
+    </div>
+
+    <!-- 3-Step Visual Stepper -->
+    <nav class="stepper" aria-label="制作步骤">
+      <button class="step-item active" data-step="1" id="stepNav1">
+        <span class="step-num">1</span>
+        <span class="step-text">
+          <strong>选苹果系统</strong>
+          <small>按年份一键推荐</small>
+        </span>
+      </button>
+      <div class="step-line"></div>
+      <button class="step-item" data-step="2" id="stepNav2">
+        <span class="step-num">2</span>
+        <span class="step-text">
+          <strong>插 U 盘 / 移动硬盘</strong>
+          <small>自动避开电脑系统盘</small>
+        </span>
+      </button>
+      <div class="step-line"></div>
+      <button class="step-item" data-step="3" id="stepNav3">
+        <span class="step-num">3</span>
+        <span class="step-text">
+          <strong>高速下载并制作</strong>
+          <small>全自动写入+校验</small>
+        </span>
+      </button>
+    </nav>
+
+    <!-- Main Content Area -->
+    <main class="content">
+      <!-- ==================== STEP 1: CHOOSE SYSTEM ==================== -->
+      <section class="step-panel active" id="panelStep1">
+        <div class="mode-switch">
+          <button class="mode-btn active" id="modeOnlineBtn">在线高速下载系统（内置 16 个版本）</button>
+          <button class="mode-btn" id="modeLocalBtn">我已有本地 .dmg 镜像（直接导入）</button>
+        </div>
+
+        <!-- Online Catalog View -->
+        <div id="onlineCatalogView">
+          <div class="tip-box">
+            <span class="tip-icon">💡</span>
+            <div class="tip-body">
+              <strong>小白必看：</strong>
+              1. 建议选 <strong>10.13.6 及以上</strong>才支持新版微信；
+              2. 老电脑不是系统越高越好（版本越高越吃配置），点下面你电脑的年份，我帮你挑最流畅的！
+            </div>
+          </div>
+
+          <div class="year-picker">
+            <span class="year-label">你的 Mac 是哪一年的？</span>
+            <div class="year-chips" id="yearChips"></div>
+          </div>
+
+          <div class="version-grid" id="versionGrid"></div>
+        </div>
+
+        <!-- Local Image View -->
+        <div id="localImageView" style="display:none;">
+          <div class="local-drop-card">
+            <div class="local-icon">💿</div>
+            <h3>导入你电脑里已经下载好的苹果系统镜像</h3>
+            <p>支持 <code>.dmg</code>（Apple UDIF 压缩镜像）、<code>.img</code>、<code>.iso</code>、<code>.cdr</code> 格式，边解压边写入，无需额外占用几十 G 临时硬盘空间。</p>
+            <button class="btn btn-primary btn-lg" id="btnPickLocalImage">选择本地镜像文件</button>
+            <div class="local-selected" id="localSelectedBox" style="display:none;"></div>
+          </div>
+        </div>
+
+        <!-- Step 1 Footer Bar -->
+        <div class="action-bar">
+          <div class="save-dir-info">
+            <div class="save-dir-line">
+              <span>镜像保存位置：</span>
+              <strong id="downloadDirText">检测中...</strong>
+              <span class="free-space-tag" id="freeSpaceText"></span>
+            </div>
+            <div class="save-dir-actions">
+              <button class="link-btn" id="btnChangeDir">更换存放盘（默认优先 D/E/F/G 盘）</button>
+              <button class="link-btn" id="btnOpenDownloadDir">打开文件夹</button>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-lg" id="btnToStep2" disabled>
+            下一步：选择 U 盘 / 移动硬盘 →
+          </button>
+        </div>
+      </section>
+
+      <!-- ==================== STEP 2: CHOOSE USB / EXTERNAL HDD ==================== -->
+      <section class="step-panel" id="panelStep2">
+        <div class="safety-banner">
+          <div class="safety-icon">🛡️</div>
+          <div>
+            <strong>三重防误删保护已开启：</strong>
+            已自动隐藏电脑内置 C 盘与系统硬盘，下方仅显示你插入的 <strong>U 盘</strong> 和 <strong>移动硬盘</strong>。
+            <span class="safety-red">注意：制作启动盘会清空目标设备上的全部数据，请勿选择存有重要资料的盘！</span>
+          </div>
+        </div>
+
+        <div class="step2-header">
+          <div>
+            <h2 id="step2Title">请插入你的 U 盘或移动硬盘</h2>
+            <p class="muted" id="step2Subtitle">系统每 3 秒自动检测新插入的设备，插上后稍等 2 秒就会出现在下方。</p>
+          </div>
+          <button class="btn btn-secondary" id="btnRefreshDisks">🔄 立即刷新设备</button>
+        </div>
+
+        <div class="disk-list" id="diskList"></div>
+
+        <!-- Extra warning when user picks an external HDD -->
+        <div class="banner banner-warning" id="hddExtraWarning" style="display:none;">
+          <strong>⚠️ 你选中的是一块【移动硬盘】！</strong>
+          写入 macOS 启动盘会<strong>彻底清空整块移动硬盘里的所有分区和文件</strong>（不仅仅是某一个分区），并且无法恢复！请务必先把重要照片、文档备份到别的硬盘再继续！
+        </div>
+
+        <div class="action-bar">
+          <button class="btn btn-secondary btn-lg" id="btnBackToStep1">← 上一步：换系统</button>
+          <div class="selected-summary" id="step2Summary">请先点击选中一个容量足够的 U 盘或移动硬盘</div>
+          <button class="btn btn-danger btn-lg" id="btnStartConfirm" disabled>
+            下一步：确认清空并一键制作 →
+          </button>
+        </div>
+      </section>
+
+      <!-- ==================== STEP 3: DOWNLOAD + WRITE + DONE ==================== -->
+      <section class="step-panel" id="panelStep3">
+        <!-- Summary Header -->
+        <div class="job-summary-card" id="jobSummaryCard"></div>
+
+        <!-- Stage 1: High-Speed Download -->
+        <div class="progress-card" id="downloadCard">
+          <div class="progress-card-head">
+            <div class="stage-badge" id="dlStageBadge">阶段 1 / 2</div>
+            <h3>高速下载 macOS 系统镜像</h3>
+            <span class="stage-state" id="dlStateText">等待开始</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="dlProgressBar" style="width:0%"></div>
+          </div>
+          <div class="progress-meta">
+            <span id="dlPercentText">0%</span>
+            <span id="dlSpeedText">速度：--</span>
+            <span id="dlSizeText">已下载：-- / --</span>
+            <span id="dlEtaText">剩余时间：--</span>
+          </div>
+          <div class="progress-actions" id="dlActions">
+            <button class="btn btn-secondary" id="btnPauseResumeDl" style="display:none;">⏸ 暂停（支持断点续传）</button>
+            <button class="btn btn-ghost" id="btnCopyDlUrl" style="display:none;">复制镜像链接</button>
+            <button class="btn btn-ghost" id="btnOpenImgFolder" style="display:none;">打开存放文件夹</button>
+          </div>
+        </div>
+
+        <!-- Stage 2: Write & Verify -->
+        <div class="progress-card" id="writeCard">
+          <div class="progress-card-head">
+            <div class="stage-badge" id="wrStageBadge">阶段 2 / 2</div>
+            <h3>清空设备并高速写入启动盘</h3>
+            <span class="stage-state" id="wrStateText">等待镜像就绪</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill write-fill" id="wrProgressBar" style="width:0%"></div>
+          </div>
+          <div class="progress-meta">
+            <span id="wrPercentText">0%</span>
+            <span id="wrSpeedText">写入速度：--</span>
+            <span id="wrSizeText">进度：-- / --</span>
+            <span id="wrEtaText">剩余时间：--</span>
+          </div>
+          <div class="write-live-msg" id="wrMessageText">镜像准备完毕后将自动开始写入...</div>
+          <div class="banner banner-danger" id="doNotUnplugBanner" style="display:none; margin-top:12px;">
+            <strong>🚨 正在写入启动盘，千万不要拔出 U 盘 / 移动硬盘，也不要关闭软件或电脑！</strong>
+          </div>
+        </div>
+
+        <!-- Error Box -->
+        <div class="error-card" id="jobErrorCard" style="display:none;">
+          <h3>❌ 制作遇到问题</h3>
+          <p id="jobErrorText"></p>
+          <div class="error-actions">
+            <button class="btn btn-primary" id="btnRetryJob">重试（已下载部分自动断点续传）</button>
+            <button class="btn btn-secondary" id="btnBackAfterError">返回修改设置</button>
+          </div>
+        </div>
+
+        <!-- Success & Beginner Boot Guide -->
+        <div class="success-card" id="jobSuccessCard" style="display:none;">
+          <div class="success-head">
+            <div class="success-icon">🎉</div>
+            <div>
+              <h2>恭喜！macOS 启动盘制作成功！</h2>
+              <p id="successVerifyDetail">启动引导分区已校验通过，现在可以安全拔出并插到 Mac 上安装系统了。</p>
+            </div>
+          </div>
+
+          <div class="banner banner-warning" id="winFormatPopupTip">
+            <strong>⚠️ Windows 用户特别提醒：</strong>
+            如果刚才或马上 Windows 弹出 <strong>「使用驱动器中的光盘之前需要将其格式化」</strong>，
+            <strong style="color:#c5221f;">千万不要点格式化！直接点【取消】！</strong>
+            这是因为 Windows 不认识苹果系统格式，弹出这个提示恰恰说明启动盘已经做好了！
+          </div>
+
+          <div class="guide-box">
+            <h3>📖 小白装系统 4 步图文指南（插到 Mac 上怎么用）</h3>
+            <div class="guide-tabs">
+              <button class="guide-tab active" data-guide="intel">老款 Intel 芯片 Mac（2020年及以前）</button>
+              <button class="guide-tab" data-guide="apple">新款 M1 / M2 / M3 / M4 芯片 Mac（2020年及以后）</button>
+            </div>
+            <div class="guide-content" id="guideContent"></div>
+          </div>
+
+          <div class="success-actions">
+            <button class="btn btn-primary btn-lg" id="btnMakeAnother">再制作一个启动盘</button>
+          </div>
+        </div>
+
+        <div class="action-bar" id="step3FooterBar">
+          <button class="btn btn-secondary" id="btnCancelJob">取消当前任务</button>
+          <span class="muted" id="step3Hint">全程自动运行，完成后会有提示音与装机教程</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== TRIPLE-LOCK WIPE CONFIRMATION MODAL ==================== -->
+  <div class="modal-backdrop" id="wipeModal" style="display:none;">
+    <div class="modal modal-danger">
+      <div class="modal-head-danger">
+        <span class="modal-warn-icon">⚠️</span>
+        <div>
+          <h3>最后确认：即将彻底清空目标设备！</h3>
+          <p>请花 5 秒核对下面信息，确认无误后再开始</p>
+        </div>
+      </div>
+
+      <div class="modal-body">
+        <div class="confirm-kv" id="wipeConfirmInfo"></div>
+
+        <div class="wipe-red-alert">
+          <strong>💥 严重提醒：</strong>
+          制作 macOS 启动盘会<strong>彻底删除该设备上的所有分区、照片、文档和软件数据</strong>，且删除后<strong>无法通过回收站恢复</strong>！
+          请确认你已经把里面的重要资料备份到了其他地方！
+        </div>
+
+        <label class="confirm-checkbox">
+          <input type="checkbox" id="chkConfirmWipe" />
+          <span id="chkConfirmWipeLabel">我已核对设备名称和容量，知晓写入会彻底清空该设备全部数据，且已做好备份。</span>
+        </label>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-lg" id="btnCancelWipe">我再检查一下（取消）</button>
+        <button class="btn btn-danger btn-lg" id="btnConfirmWipe" disabled>确认清空并开始制作</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div class="modal-backdrop" id="settingsModal" style="display:none;">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>⚙️ 软件设置与在线清单更新</h3>
+        <button class="icon-close" id="btnCloseSettings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>镜像默认下载存放文件夹（默认已自动避开 C 盘，优先使用 D/E/F/G 盘）</label>
+          <div class="input-row">
+            <input type="text" id="setDownloadDir" readonly />
+            <button class="btn btn-secondary" id="btnSetChangeDir">更换目录</button>
+          </div>
+          <small class="muted" id="setFreeSpaceHint"></small>
+        </div>
+
+        <div class="form-group">
+          <label>高速下载加速档位（遇到镜像站限速时建议选 8 线程）</label>
+          <select id="setConnections">
+            <option value="4">稳健模式（4 线程，最不容易触发限流）</option>
+            <option value="8">高速推荐（8 线程，速度与稳定性平衡）</option>
+            <option value="16">极速模式（16 线程，宽带较好时可用）</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>在线更新系统版本清单（可选，填写远程 JSON 链接）</label>
+          <div class="input-row">
+            <input type="url" id="setRemoteCatalogUrl" placeholder="例如：https://你的域名/macos-catalog.json" />
+            <button class="btn btn-primary" id="btnRefreshCatalog">立即更新</button>
+          </div>
+          <small class="muted" id="catalogStatusHint">当前使用内置离线清单（包含 16 个 macOS 版本，断网也能打开）。</small>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="btnSaveSettings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TUTORIAL MODAL ==================== -->
+  <div class="modal-backdrop" id="tutorialModal" style="display:none;">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h3>📖 纯小白 Mac 开机重装系统教程</h3>
+        <button class="icon-close" id="btnCloseTutorial">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="guide-tabs">
+          <button class="guide-tab active" data-modal-guide="intel">老款 Intel 芯片 Mac（2020年及以前）</button>
+          <button class="guide-tab" data-modal-guide="apple">新款 M1 / M2 / M3 / M4 芯片 Mac（2020年及以后）</button>
+        </div>
+        <div class="guide-content" id="modalGuideContent"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="btnOkTutorial">看懂了，关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" style="display:none;"></div>
+  <script src="app.js"></script>
+</body>
+</html>

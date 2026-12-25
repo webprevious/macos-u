@@ -1,0 +1,300 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const zlib = require('zlib');
+
+const { loadBuiltinCatalog, validateCatalog } = require('../src/main/catalog');
+const {
+  inspectImage,
+  streamImageToFd,
+  verifyBootSignature,
+  decompressADC,
+  CHUNK_ZERO_FILL,
+  CHUNK_RAW,
+  CHUNK_ZLIB,
+  CHUNK_ADC,
+  SECTOR_SIZE
+} = require('../src/main/udif');
+const { parseAria2ProgressLine, HighSpeedDownloader, probeAria2Binary } = require('../src/main/downloader');
+const {
+  parseSimplePlistDict,
+  listExternalDisks,
+  pickPreferredWindowsDataDrive
+} = require('../src/main/disks');
+
+/**
+ * Helper to build a valid synthetic Apple UDIF (.dmg) file containing:
+ * - Sector 0: Protective MBR with 0x55AA
+ * - Sector 1: GPT Header with "EFI PART"
+ * - Sector 2..5: zlib-compressed payload
+ * - Sector 6..7: zero-fill
+ * - Sector 8..9: raw uncompressed payload
+ */
+function createSyntheticUdifDmg(filePath) {
+  const totalSectors = 10;
+  const expectedDisk = Buffer.alloc(totalSectors * SECTOR_SIZE, 0);
+
+  // Sector 0: Protective MBR signature
+  expectedDisk[510] = 0x55;
+  expectedDisk[511] = 0xaa;
+
+  // Sector 1: GPT signature
+  Buffer.from('EFI PART', 'ascii').copy(expectedDisk, 512);
+  Buffer.from('XIAOGUO-GPT-TEST', 'ascii').copy(expectedDisk, 520);
+
+  // Sectors 2..5: recognizable pattern compressed via zlib
+  for (let i = 2 * SECTOR_SIZE; i < 6 * SECTOR_SIZE; i++) {
+    expectedDisk[i] = (i * 17 + 31) & 0xff;
+  }
+
+  // Sectors 6..7: all zeros (already 0)
+
+  // Sectors 8..9: raw pattern
+  for (let i = 8 * SECTOR_SIZE; i < 10 * SECTOR_SIZE; i++) {
+    expectedDisk[i] = (i * 7 + 9) & 0xff;
+  }
+
+  const chunk0Raw = expectedDisk.subarray(0, 2 * SECTOR_SIZE);
+  const chunk1Zlib = zlib.deflateSync(expectedDisk.subarray(2 * SECTOR_SIZE, 6 * SECTOR_SIZE));
+  const chunk3Raw = expectedDisk.subarray(8 * SECTOR_SIZE, 10 * SECTOR_SIZE);
+
+  const dataParts = [];
+  let offset = 0;
+
+  const off0 = offset;
+  dataParts.push(chunk0Raw);
+  offset += chunk0Raw.length;
+
+  const off1 = offset;
+  dataParts.push(chunk1Zlib);
+  offset += chunk1Zlib.length;
+
+  const off3 = offset;
+  dataParts.push(chunk3Raw);
+  offset += chunk3Raw.length;
+
+  const dataFork = Buffer.concat(dataParts);
+
+  // Build mish block (204 byte header + 5 * 40 byte chunk entries including END)
+  const chunks = [
+    { type: CHUNK_RAW, secOff: 0, secCnt: 2, compOff: off0, compLen: chunk0Raw.length },
+    { type: CHUNK_ZLIB, secOff: 2, secCnt: 4, compOff: off1, compLen: chunk1Zlib.length },
+    { type: CHUNK_ZERO_FILL, secOff: 6, secCnt: 2, compOff: 0, compLen: 0 },
+    { type: CHUNK_RAW, secOff: 8, secCnt: 2, compOff: off3, compLen: chunk3Raw.length },
+    { type: 0xffffffff, secOff: 10, secCnt: 0, compOff: 0, compLen: 0 }
+  ];
+
+  const mish = Buffer.alloc(204 + chunks.length * 40, 0);
+  Buffer.from('mish', 'ascii').copy(mish, 0);
+  mish.writeUInt32BE(1, 4); // version
+  mish.writeBigUInt64BE(0n, 8); // sectorNumber
+  mish.writeBigUInt64BE(BigInt(totalSectors), 16); // sectorCount
+  mish.writeBigUInt64BE(0n, 24); // dataOffset
+  mish.writeUInt32BE(chunks.length, 200);
+
+  chunks.forEach((c, idx) => {
+    const o = 204 + idx * 40;
+    mish.writeUInt32BE(c.type >>> 0, o);
+    mish.writeBigUInt64BE(BigInt(c.secOff), o + 8);
+    mish.writeBigUInt64BE(BigInt(c.secCnt), o + 16);
+    mish.writeBigUInt64BE(BigInt(c.compOff), o + 24);
+    mish.writeBigUInt64BE(BigInt(c.compLen), o + 32);
+  });
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>resource-fork</key>
+  <dict>
+    <key>blkx</key>
+    <array>
+      <dict>
+        <key>Name</key>
+        <string>Whole Disk</string>
+        <key>Data</key>
+        <data>${mish.toString('base64')}</data>
+      </dict>
+    </array>
+  </dict>
+</dict>
+</plist>`;
+  const xmlBuf = Buffer.from(xml, 'utf8');
+
+  // Build koly trailer (512 bytes)
+  const koly = Buffer.alloc(512, 0);
+  Buffer.from('koly', 'ascii').copy(koly, 0);
+  koly.writeUInt32BE(4, 4); // version
+  koly.writeUInt32BE(512, 8); // header size
+  koly.writeBigUInt64BE(0n, 24); // dataForkOffset
+  koly.writeBigUInt64BE(BigInt(dataFork.length), 32); // dataForkLength
+  koly.writeBigUInt64BE(BigInt(dataFork.length), 216); // xmlOffset
+  koly.writeBigUInt64BE(BigInt(xmlBuf.length), 224); // xmlLength
+  koly.writeBigUInt64BE(BigInt(totalSectors), 492); // sectorCount
+
+  fs.writeFileSync(filePath, Buffer.concat([dataFork, xmlBuf, koly]));
+  return expectedDisk;
+}
+
+test('Builtin catalog contains all 16 macOS versions with valid metadata', () => {
+  const catalog = loadBuiltinCatalog();
+  assert.equal(validateCatalog(catalog), true);
+  assert.equal(catalog.versions.length, 16);
+  const v1013 = catalog.versions.find((v) => v.id === '10.13.6');
+  assert.ok(v1013);
+  assert.equal(v1013.wechatSupported, true);
+  const v1012 = catalog.versions.find((v) => v.id === '10.12.6');
+  assert.equal(v1012.wechatSupported, false);
+  const v27 = catalog.versions.find((v) => v.id === '27.3.1');
+  assert.ok(v27 && v27.minUsbGb >= 32);
+});
+
+test('UDIF DMG inspect + streaming decompress + GPT boot verification matches byte-for-byte', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-test-'));
+  try {
+    const dmgPath = path.join(tmpDir, 'synthetic.dmg');
+    const outPath = path.join(tmpDir, 'target-usb.img');
+    const expected = createSyntheticUdifDmg(dmgPath);
+
+    const info = inspectImage(dmgPath);
+    assert.equal(info.format, 'udif');
+    assert.equal(info.uncompressedBytes, expected.length);
+    assert.deepEqual(info.unsupportedChunkTypes, []);
+
+    const outFd = fs.openSync(outPath, 'w+');
+    try {
+      let lastPct = 0;
+      const res = await streamImageToFd(dmgPath, outFd, {
+        maxTargetBytes: expected.length * 2,
+        onProgress: (p) => {
+          lastPct = p.percent;
+        }
+      });
+      assert.equal(res.writtenBytes, expected.length);
+      assert.equal(lastPct, 100);
+      const ver = verifyBootSignature(outFd);
+      assert.equal(ver.valid, true);
+      assert.equal(ver.type, 'GPT');
+    } finally {
+      fs.closeSync(outFd);
+    }
+
+    const actual = fs.readFileSync(outPath);
+    assert.equal(actual.equals(expected), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ADC decompressor handles literal and back-reference runs', () => {
+  // Literal 4 bytes "ABCD" (0x83 = 0x80 | 3 -> count 4), then 2-byte match len=4 dist=4 -> "ABCD"
+  // 2-byte match: ctrl = ((4-3) << 2) | 0 = 0x04, next = 3 (dist = 3+1 = 4)
+  const encoded = Buffer.from([0x83, 0x41, 0x42, 0x43, 0x44, 0x04, 0x03]);
+  const out = decompressADC(encoded, 8);
+  assert.equal(out.toString('ascii'), 'ABCDABCD');
+});
+
+test('aria2c progress line parser extracts bytes, percent, connections, speed, and ETA', () => {
+  const line = '[#1a2b3c 1.2GiB/5.0GiB(24%) CN:8 DL:12.5MiB ETA:5m12s]';
+  const parsed = parseAria2ProgressLine(line);
+  assert.ok(parsed);
+  assert.equal(parsed.percent, 24);
+  assert.equal(parsed.connections, 8);
+  assert.equal(parsed.etaSeconds, 312);
+  assert.ok(parsed.speedBytesPerSec > 12 * 1024 * 1024);
+});
+
+test('Node built-in multi-range downloader downloads local HTTP server payload cleanly', async () => {
+  const payload = Buffer.alloc(256 * 1024);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 13) & 0xff;
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Length': payload.length,
+        'Accept-Ranges': 'bytes'
+      });
+      res.end();
+      return;
+    }
+    const range = req.headers.range;
+    if (range) {
+      const m = /bytes=(\d+)-(\d+)/.exec(range);
+      const start = parseInt(m[1], 10);
+      const end = Math.min(payload.length - 1, parseInt(m[2], 10));
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+        'Content-Length': end - start + 1,
+        'Accept-Ranges': 'bytes'
+      });
+      res.end(payload.subarray(start, end + 1));
+    } else {
+      res.writeHead(200, { 'Content-Length': payload.length });
+      res.end(payload);
+    }
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-dl-'));
+
+  try {
+    const dl = new HighSpeedDownloader();
+    const outPath = path.join(tmpDir, 'test.dmg');
+    const result = await dl._downloadWithNodeMultiRange({
+      url: `http://127.0.0.1:${port}/test.dmg`,
+      outPath,
+      expectedBytes: payload.length,
+      connections: 4
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(fs.readFileSync(outPath).equals(payload), true);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('macOS diskutil plist parser extracts external device fields accurately', () => {
+  const samplePlist = `
+    <dict>
+      <key>Internal</key><false/>
+      <key>RemovableMedia</key><false/>
+      <key>TotalSize</key><integer>500107862016</integer>
+      <key>MediaName</key><string>WD Elements 2621</string>
+      <key>BusProtocol</key><string>USB</string>
+    </dict>`;
+  const parsed = parseSimplePlistDict(samplePlist);
+  assert.equal(parsed.Internal, false);
+  assert.equal(parsed.RemovableMedia, false);
+  assert.equal(parsed.TotalSize, 500107862016);
+  assert.equal(parsed.MediaName, 'WD Elements 2621');
+});
+
+test('aria2c probe validates working binary and safely falls back on unusable binary', () => {
+  const bad = probeAria2Binary(path.join(os.tmpdir(), 'non-existent-aria2c-binary'));
+  assert.equal(bad.usable, false);
+  assert.equal(bad.path, null);
+
+  if (process.platform === 'win32') {
+    const good = probeAria2Binary();
+    assert.equal(good.usable, true);
+    assert.ok(good.path && good.path.endsWith('aria2c.exe'));
+  }
+});
+
+test('Windows disk detector excludes C: system drive and preferred data drive picks D/E/F/G', async () => {
+  if (process.platform !== 'win32') return;
+  const disks = await listExternalDisks();
+  assert.ok(Array.isArray(disks));
+  for (const d of disks) {
+    assert.equal(d.isExternal, true);
+    assert.equal((d.driveLetters || []).includes('C:'), false);
+  }
+  const preferred = await pickPreferredWindowsDataDrive(['D:', 'E:', 'F:', 'G:']);
+  if (preferred) {
+    assert.ok(['D:', 'E:', 'F:', 'G:'].includes(preferred.letter));
+  }
+});
