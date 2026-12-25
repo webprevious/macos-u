@@ -111,24 +111,6 @@
             <div class="local-selected" id="localSelectedBox" style="display:none;"></div>
           </div>
         </div>
-
-        <!-- Step 1 Footer Bar -->
-        <div class="action-bar">
-          <div class="save-dir-info">
-            <div class="save-dir-line">
-              <span>镜像保存位置：</span>
-              <strong id="downloadDirText">检测中...</strong>
-              <span class="free-space-tag" id="freeSpaceText"></span>
-            </div>
-            <div class="save-dir-actions">
-              <button class="link-btn" id="btnChangeDir">更换存放盘（默认优先 D/E/F/G 盘）</button>
-              <button class="link-btn" id="btnOpenDownloadDir">打开文件夹</button>
-            </div>
-          </div>
-          <button class="btn btn-primary btn-lg" id="btnToStep2" disabled>
-            下一步：选择 U 盘 / 移动硬盘 →
-          </button>
-        </div>
       </section>
 
       <!-- ==================== STEP 2: CHOOSE USB / EXTERNAL HDD ==================== -->
@@ -156,14 +138,6 @@
         <div class="banner banner-warning" id="hddExtraWarning" style="display:none;">
           <strong>⚠️ 你选中的是一块【移动硬盘】！</strong>
           写入 macOS 启动盘会<strong>彻底清空整块移动硬盘里的所有分区和文件</strong>（不仅仅是某一个分区），并且无法恢复！请务必先把重要照片、文档备份到别的硬盘再继续！
-        </div>
-
-        <div class="action-bar">
-          <button class="btn btn-secondary btn-lg" id="btnBackToStep1">← 上一步：换系统</button>
-          <div class="selected-summary" id="step2Summary">请先点击选中一个容量足够的 U 盘或移动硬盘</div>
-          <button class="btn btn-danger btn-lg" id="btnStartConfirm" disabled>
-            下一步：确认清空并一键制作 →
-          </button>
         </div>
       </section>
 
@@ -257,13 +231,46 @@
             <button class="btn btn-primary btn-lg" id="btnMakeAnother">再制作一个启动盘</button>
           </div>
         </div>
-
-        <div class="action-bar" id="step3FooterBar">
-          <button class="btn btn-secondary" id="btnCancelJob">取消当前任务</button>
-          <span class="muted" id="step3Hint">全程自动运行，完成后会有提示音与装机教程</span>
-        </div>
       </section>
     </main>
+
+    <!-- ==================== FIXED BOTTOM ACTION FOOTER (ALWAYS VISIBLE) ==================== -->
+    <footer class="fixed-footer" id="fixedFooter">
+      <!-- Step 1 Footer -->
+      <div class="footer-bar active" id="footerStep1">
+        <div class="save-dir-info">
+          <div class="save-dir-line">
+            <span class="selected-pill" id="step1SelectedPill">✓ 当前已选：未选择</span>
+          </div>
+          <div class="save-dir-subline">
+            <span>镜像保存：</span>
+            <strong id="downloadDirText">检测中...</strong>
+            <span class="free-space-tag" id="freeSpaceText"></span>
+            <button class="link-btn" id="btnChangeDir">更换存放盘</button>
+            <button class="link-btn" id="btnOpenDownloadDir">打开文件夹</button>
+          </div>
+        </div>
+        <button class="btn btn-primary btn-lg btn-next-highlight" id="btnToStep2" disabled>
+          <span>下一步：选择 U 盘 / 移动硬盘 →</span>
+          <span class="btn-next-sub" id="btnToStep2Sub">请先选择一个系统</span>
+        </button>
+      </div>
+
+      <!-- Step 2 Footer -->
+      <div class="footer-bar" id="footerStep2">
+        <button class="btn btn-secondary btn-lg" id="btnBackToStep1">← 上一步：换系统</button>
+        <div class="selected-summary" id="step2Summary">请先点击选中一个容量足够的 U 盘或移动硬盘</div>
+        <button class="btn btn-danger btn-lg" id="btnStartConfirm" disabled>
+          下一步：确认清空并一键制作 →
+        </button>
+      </div>
+
+      <!-- Step 3 Footer -->
+      <div class="footer-bar" id="footerStep3">
+        <button class="btn btn-secondary" id="btnCancelJob">取消当前任务</button>
+        <span class="muted" id="step3Hint">全程自动运行，完成后会有装机图文教程</span>
+      </div>
+    </footer>
   </div>
 
   <!-- ==================== TRIPLE-LOCK WIPE CONFIRMATION MODAL ==================== -->

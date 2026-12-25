@@ -138,10 +138,13 @@ function goToStep(step) {
   [1, 2, 3].forEach((n) => {
     const panel = $(`panelStep${n}`);
     const nav = $(`stepNav${n}`);
+    const footer = $(`footerStep${n}`);
     panel.classList.toggle('active', n === step);
     nav.classList.toggle('active', n === step);
     nav.classList.toggle('done', n < step);
+    if (footer) footer.classList.toggle('active', n === step);
   });
+  $('fixedFooter').style.display = 'block';
 
   if (step === 2) {
     startDiskPolling();
@@ -215,7 +218,7 @@ function renderVersionGrid() {
     const isRec = recSet.has(v.id);
 
     const card = document.createElement('div');
-    card.className = `version-card ${isSelected ? 'selected' : ''} ${isRec ? 'recommended' : ''}`;
+    card.className = `version-card ${isSelected ? 'selected' : ''}`;
     card.onclick = () => {
       state.selectedVersion = v;
       renderVersionGrid();
@@ -239,6 +242,7 @@ function renderVersionGrid() {
     card.innerHTML = `
       <div class="vc-top">
         <div class="vc-title">${v.displayName}</div>
+        ${isSelected ? '<span class="vc-selected-badge">✓ 已选中</span>' : ''}
       </div>
       <div class="vc-tags">${tags.join('')}</div>
       <div class="vc-meta">
@@ -257,6 +261,14 @@ function updateStep1Button() {
     (state.sourceMode === 'online' && Boolean(state.selectedVersion)) ||
     (state.sourceMode === 'local' && Boolean(state.localImage));
   $('btnToStep2').disabled = !ready;
+  const pill = $('step1SelectedPill');
+  const sub = $('btnToStep2Sub');
+  if (pill) {
+    pill.textContent = ready ? `✓ 当前已选：${getSelectedImageTitle()}` : '请先在上方点击选择一个苹果系统';
+  }
+  if (sub) {
+    sub.textContent = ready ? `将制作 ${getSelectedImageTitle()}（需 ≥${getRequiredUsbGbLabel()}GB）` : '请先选择一个系统';
+  }
 }
 
 // ==================== Step 2 Disks ====================
@@ -426,7 +438,7 @@ async function runFullJob() {
   // Reset UI cards
   $('jobErrorCard').style.display = 'none';
   $('jobSuccessCard').style.display = 'none';
-  $('step3FooterBar').style.display = 'flex';
+  $('fixedFooter').style.display = 'block';
   $('doNotUnplugBanner').style.display = 'none';
 
   $('jobSummaryCard').innerHTML = `
@@ -534,7 +546,7 @@ async function runFullJob() {
     $('wrMessageText').textContent = (wrResult.verification && wrResult.verification.detail) || '写入完成';
 
     // Show Success Guide
-    $('step3FooterBar').style.display = 'none';
+    $('fixedFooter').style.display = 'none';
     $('successVerifyDetail').textContent =
       (wrResult.verification && wrResult.verification.detail) || '启动引导分区已校验通过，现在可以安全拔出使用了。';
     $('winFormatPopupTip').style.display = state.appInfo && state.appInfo.platform === 'win32' ? 'block' : 'none';

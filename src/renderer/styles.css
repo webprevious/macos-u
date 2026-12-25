@@ -331,16 +331,18 @@ body {
 
 .version-card.selected {
   border-color: var(--primary);
-  background: #f0f7ff;
-  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.16);
+  background: #edf6ff;
+  box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.22), 0 6px 16px rgba(0, 113, 227, 0.16);
 }
 
-.version-card.recommended {
-  border-color: #f59e0b;
-}
-
-.version-card.selected.recommended {
-  border-color: var(--primary);
+.vc-selected-badge {
+  flex-shrink: 0;
+  background: var(--primary);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 99px;
 }
 
 .vc-top {
@@ -614,18 +616,71 @@ body {
   font-weight: 700;
 }
 
-/* Action Bar */
-.action-bar {
-  display: flex;
+/* Fixed Bottom Action Footer */
+.fixed-footer {
+  flex-shrink: 0;
+  background: #fff;
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 18px rgba(18, 38, 78, 0.08);
+  padding: 12px 24px;
+  z-index: 50;
+}
+
+.footer-bar {
+  display: none;
+  max-width: 1020px;
+  margin: 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 13px 18px;
-  margin-top: 4px;
-  box-shadow: var(--shadow);
+}
+
+.footer-bar.active {
+  display: flex;
+}
+
+.selected-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #e6f2ff;
+  border: 1.5px solid #5aa9ff;
+  color: #004bb5;
+  font-weight: 800;
+  padding: 4px 12px;
+  border-radius: 10px;
+  font-size: 14.5px;
+}
+
+.save-dir-subline {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.save-dir-subline strong {
+  color: var(--text);
+}
+
+.btn-next-highlight {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.25;
+  padding: 10px 24px;
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.32);
+}
+
+.btn-next-sub {
+  font-size: 11.5px;
+  font-weight: 500;
+  opacity: 0.92;
+  margin-top: 2px;
 }
 
 .save-dir-info {
