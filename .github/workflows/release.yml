@@ -6,10 +6,16 @@ on:
     tags:
       - 'v*'
 
+concurrency:
+  group: release-build
+  cancel-in-progress: true
+
 jobs:
   build-windows:
     name: Build Windows (Win7-11 .exe)
     runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
     steps:
       - uses: actions/checkout@v4
       - name: Use official npm & Electron defaults in GitHub CI
@@ -30,6 +36,15 @@ jobs:
             $exe = Get-ChildItem aria2_tmp -Filter aria2c.exe -Recurse | Select-Object -First 1
             Copy-Item $exe.FullName resources/bin/win/aria2c.exe -Force
           }
+      - name: Pre-extract winCodeSign without macOS symlinks
+        shell: pwsh
+        run: |
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'electron-builder\Cache\winCodeSign'
+          $targetDir = Join-Path $cacheRoot 'winCodeSign-2.6.0'
+          New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+          $archive = Join-Path $cacheRoot 'winCodeSign-2.6.0.7z'
+          Invoke-WebRequest -Uri "https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z" -OutFile $archive
+          & ".\node_modules\7zip-bin\win\x64\7za.exe" x -y -bd "-x!darwin" $archive "-o$targetDir" | Out-Null
       - name: Run unit tests
         run: npm test
       - name: Build Windows NSIS & Portable exe
@@ -43,6 +58,8 @@ jobs:
   build-macos:
     name: Build macOS (arm64 + x64 .dmg & .pkg)
     runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
     steps:
       - uses: actions/checkout@v4
       - name: Use official npm & Electron defaults in GitHub CI
