@@ -10,13 +10,16 @@ jobs:
   build-windows:
     name: Build Windows (Win7-11 .exe)
     runs-on: windows-latest
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --registry=https://registry.npmjs.org/
       - name: Download bundled aria2c.exe (Windows)
         shell: pwsh
         run: |
@@ -39,16 +42,17 @@ jobs:
 
   build-macos:
     name: Build macOS (${{ matrix.arch }} .dmg & .pkg)
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
-            arch: arm64
+          - arch: arm64
             script: build:mac-arm64
-          - os: macos-13
-            arch: x64
+          - arch: x64
             script: build:mac-x64
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +60,7 @@ jobs:
         with:
           node-version: 20
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --registry=https://registry.npmjs.org/
       - name: Bundle standalone aria2c for macOS (skip dynamically-linked Homebrew binary so macOS 10.13-12 stays self-contained)
         run: |
           mkdir -p resources/bin/mac
