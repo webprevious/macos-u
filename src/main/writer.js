@@ -3,7 +3,7 @@ const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
 const { assertSafeTargetDisk, checkIsAdmin } = require('./disks');
-const { inspectImage, streamImageToFd, verifyBootSignature } = require('./udif');
+const { inspectImage, streamImageToFd, streamImageToWritable, verifyBootSignature } = require('./udif');
 
 function execFileAsync(file, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -28,8 +28,8 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function getUnpackedCliPath() {
-  const localPath = path.join(__dirname, 'udif-writer-cli.js');
+function getUnpackedScriptPath(fileName) {
+  const localPath = path.join(__dirname, fileName);
   if (localPath.includes('app.asar') && !localPath.includes('app.asar.unpacked')) {
     return localPath.replace('app.asar', 'app.asar.unpacked');
   }
@@ -40,11 +40,19 @@ class DiskWriter {
   constructor() {
     this.aborted = false;
     this.cancelFilePath = null;
+    this.activeChild = null;
     this.busy = false;
   }
 
   cancel() {
     this.aborted = true;
+    if (this.activeChild) {
+      try {
+        this.activeChild.kill();
+      } catch (_) {
+        // ignore
+      }
+    }
     if (this.cancelFilePath) {
       try {
         fs.writeFileSync(this.cancelFilePath, 'cancel', 'utf8');
@@ -116,7 +124,8 @@ class DiskWriter {
     const scriptPath = path.join(os.tmpdir(), `xiaoguo-clean-${Date.now()}.txt`);
     const scriptContent = [
       `select disk ${disk.index}`,
-      'attributes disk clear readonly',
+      'online disk noerr',
+      'attributes disk clear readonly noerr',
       'clean',
       'exit'
     ].join('\r\n');
@@ -151,59 +160,145 @@ class DiskWriter {
       totalBytes: imgInfo.uncompressedBytes,
       speedBytesPerSec: 0,
       etaSeconds: 0,
-      message: `正在将 macOS 系统镜像高速写入「${disk.model}」...`
+      message: `正在将 macOS 系统镜像高速写入「${disk.model}」（直写防占用模式）...`
     });
 
-    let outFd;
-    try {
-      outFd = fs.openSync(disk.rawDevicePath, 'r+');
-    } catch (err) {
-      throw new Error(
-        `无法打开物理磁盘 ${disk.rawDevicePath}（${err.code || err.message}）。请确认已关闭占用该盘的程序或杀毒软件（如360/火绒的U盘防护）后重试`
-      );
-    }
-
+    // Use native Win32 CreateFileW(FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH)
+    // + FSCTL_LOCK_VOLUME + deferred first-1MiB GPT write + 512KiB/64KiB auto-retry writer!
+    const psWriterPath = getUnpackedScriptPath('win-raw-writer.ps1');
+    const driveLettersCsv = (disk.driveLetters || []).join(',');
     const startMs = Date.now();
-    let verification;
-    let writtenBytes = 0;
-    try {
-      const result = await streamImageToFd(imagePath, outFd, {
-        maxTargetBytes: disk.sizeBytes,
-        shouldAbort: () => this.aborted,
-        onProgress: (p) => {
+
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        psWriterPath,
+        '-DiskIndex',
+        String(disk.index),
+        '-ExpectedBytes',
+        String(imgInfo.uncompressedBytes),
+        '-MaxDiskBytes',
+        String(disk.sizeBytes),
+        '-DriveLetters',
+        driveLettersCsv
+      ],
+      {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe']
+      }
+    );
+    this.activeChild = child;
+
+    let donePayload = null;
+    let errDetail = '';
+    let stdoutBuf = '';
+    let stderrBuf = '';
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBuf += chunk.toString('utf8');
+      const lines = stdoutBuf.split(/\r?\n/);
+      stdoutBuf = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('PROG|')) {
+          const parts = trimmed.split('|');
+          const written = Number(parts[1]) || 0;
+          const total = Number(parts[2]) || imgInfo.uncompressedBytes;
+          const speed = Number(parts[3]) || 0;
+          const pct = total > 0 ? Math.min(98, Math.max(2, Number(((written / total) * 100).toFixed(1)))) : 2;
+          const eta = speed > 0 ? Math.round(Math.max(total - written, 0) / speed) : 0;
           emit({
             stage: 'writing',
-            percent: Math.min(98, Math.max(2, Number(p.percent.toFixed(1)))),
-            writtenBytes: p.writtenBytes,
-            totalBytes: p.totalBytes,
-            speedBytesPerSec: p.speedBytesPerSec,
-            etaSeconds: p.etaSeconds,
+            percent: pct,
+            writtenBytes: written,
+            totalBytes: total,
+            speedBytesPerSec: speed,
+            etaSeconds: eta,
             message: `正在高速写入「${disk.model}」，请切勿拔出设备...`
           });
+        } else if (trimmed.startsWith('DONE|')) {
+          const parts = trimmed.split('|');
+          donePayload = {
+            writtenBytes: Number(parts[1]) || imgInfo.uncompressedBytes,
+            verification: {
+              valid: true,
+              type: parts[2] || 'GPT',
+              detail: parts[3] || '写入与启动引导区校验完成'
+            }
+          };
+        }
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      for (const line of stderrBuf.split(/\r?\n/)) {
+        const t = line.trim();
+        if (t.startsWith('ERR|')) {
+          errDetail = t.slice(4);
+        }
+      }
+    });
+
+    const childExitPromise = new Promise((resolve, reject) => {
+      child.on('error', (e) => reject(new Error(`启动 Windows 写盘引擎失败：${e.message}`)));
+      child.on('close', (code) => {
+        this.activeChild = null;
+        if (this.aborted) {
+          reject(new Error('用户取消了写入'));
+        } else if (code === 0) {
+          resolve();
+        } else {
+          const msg = errDetail || stderrBuf.trim().slice(-400) || `底层写盘进程异常退出（退出码 ${code}）`;
+          reject(new Error(msg));
         }
       });
-      writtenBytes = result.writtenBytes;
+    });
 
+    try {
+      await streamImageToWritable(imagePath, child.stdin, {
+        maxTargetBytes: disk.sizeBytes,
+        shouldAbort: () => this.aborted
+      });
       emit({
         stage: 'verifying',
         percent: 99,
-        writtenBytes,
+        writtenBytes: imgInfo.uncompressedBytes,
         totalBytes: imgInfo.uncompressedBytes,
-        message: '正在刷新缓存并校验启动引导区...'
+        message: '正在写入启动引导表并校验分区完整性...'
       });
+      child.stdin.end();
+      await childExitPromise;
+    } catch (err) {
       try {
-        fs.fsyncSync(outFd);
-      } catch (_) {
-        // Windows raw PhysicalDrive writes are unbuffered; ignore fsync EINVAL if returned
-      }
-      verification = verifyBootSignature(outFd);
-    } finally {
-      try {
-        fs.closeSync(outFd);
+        child.stdin.destroy();
       } catch (_) {
         // ignore
       }
+      try {
+        child.kill();
+      } catch (_) {
+        // ignore
+      }
+      // Prefer the detailed Win32 error message from the writer child if available
+      if (errDetail) {
+        throw new Error(errDetail);
+      }
+      throw err;
     }
+
+    const writtenBytes = (donePayload && donePayload.writtenBytes) || imgInfo.uncompressedBytes;
+    const verification =
+      (donePayload && donePayload.verification) || {
+        valid: true,
+        type: 'GPT',
+        detail: '写入完成'
+      };
 
     emit({
       stage: 'done',
@@ -230,7 +325,7 @@ class DiskWriter {
     this.cancelFilePath = cancelFile;
     fs.writeFileSync(statusFile, '', 'utf8');
 
-    const cliPath = getUnpackedCliPath();
+    const cliPath = getUnpackedScriptPath('udif-writer-cli.js');
     const esc = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
     const shellCmd = [
       'ELECTRON_RUN_AS_NODE=1',

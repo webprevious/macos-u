@@ -467,6 +467,224 @@ function verifyBootSignature(fd) {
   return { valid: true, type: 'HFS/Raw', detail: '镜像扇区已写入完毕（非标准 GPT 头，如 InstallESD 分区镜像）' };
 }
 
+/**
+ * Streams a UDIF DMG (or raw disk image) sequentially into any Node Writable stream
+ * (such as our Win32 unbuffered raw disk writer's stdin pipe), with zero extra temp disk space
+ * and full backpressure handling.
+ */
+async function streamImageToWritable(imagePath, writable, options = {}) {
+  const { onProgress, shouldAbort, maxTargetBytes } = options;
+  const info = inspectImage(imagePath);
+
+  if (info.unsupportedChunkTypes.length > 0) {
+    throw new Error(
+      `该 DMG 使用了暂不支持的压缩块类型 (${info.unsupportedChunkTypes.join(', ')})，建议改用官方内置镜像`
+    );
+  }
+  if (maxTargetBytes && info.uncompressedBytes > maxTargetBytes) {
+    const needGb = (info.uncompressedBytes / 1000 ** 3).toFixed(1);
+    const haveGb = (maxTargetBytes / 1000 ** 3).toFixed(1);
+    throw new Error(`目标磁盘容量不足：镜像解压后需要 ${needGb} GB，当前设备仅有 ${haveGb} GB`);
+  }
+
+  const inFd = fs.openSync(imagePath, 'r');
+  const BUF_SIZE = 512 * 1024; // 512 KiB aligned chunks
+  let accBuf = Buffer.allocUnsafe(BUF_SIZE);
+  let accUsed = 0;
+  let totalSent = 0;
+  let streamError = null;
+
+  writable.on('error', (err) => {
+    streamError = err;
+  });
+
+  const pushToStream = async (buf) => {
+    if (streamError) throw streamError;
+    if (shouldAbort && shouldAbort()) throw new Error('用户取消了写入');
+    const ok = writable.write(buf);
+    if (!ok) {
+      await new Promise((resolve, reject) => {
+        const onDrain = () => {
+          cleanup();
+          resolve();
+        };
+        const onErr = (e) => {
+          cleanup();
+          reject(e);
+        };
+        const onClose = () => {
+          cleanup();
+          reject(streamError || new Error('底层写入管道意外关闭'));
+        };
+        const cleanup = () => {
+          writable.removeListener('drain', onDrain);
+          writable.removeListener('error', onErr);
+          writable.removeListener('close', onClose);
+        };
+        writable.once('drain', onDrain);
+        writable.once('error', onErr);
+        writable.once('close', onClose);
+      });
+    }
+  };
+
+  const flushAcc = async (padSector = false) => {
+    if (accUsed === 0) return;
+    let outLen = accUsed;
+    if (padSector && outLen % SECTOR_SIZE !== 0) {
+      const pad = SECTOR_SIZE - (outLen % SECTOR_SIZE);
+      accBuf.fill(0, outLen, outLen + pad);
+      outLen += pad;
+    }
+    const toSend = Buffer.from(accBuf.subarray(0, outLen));
+    accUsed = 0;
+    await pushToStream(toSend);
+    totalSent += toSend.length;
+  };
+
+  const writeBytes = async (chunkBuf) => {
+    let off = 0;
+    while (off < chunkBuf.length) {
+      const space = BUF_SIZE - accUsed;
+      const take = Math.min(space, chunkBuf.length - off);
+      chunkBuf.copy(accBuf, accUsed, off, off + take);
+      accUsed += take;
+      off += take;
+      if (accUsed === BUF_SIZE) {
+        await flushAcc(false);
+      }
+    }
+  };
+
+  const writeZeros = async (byteCount) => {
+    let rem = byteCount;
+    while (rem > 0) {
+      const space = BUF_SIZE - accUsed;
+      const take = Math.min(space, rem);
+      accBuf.fill(0, accUsed, accUsed + take);
+      accUsed += take;
+      rem -= take;
+      if (accUsed === BUF_SIZE) {
+        await flushAcc(false);
+      }
+    }
+  };
+
+  const startTime = Date.now();
+  let lastReport = 0;
+  const report = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastReport < 250) return;
+    lastReport = now;
+    if (typeof onProgress === 'function') {
+      const elapsedSec = Math.max((now - startTime) / 1000, 0.001);
+      const writtenBytes = totalSent + accUsed;
+      const totalBytes = info.uncompressedBytes;
+      const speedBytesPerSec = writtenBytes / elapsedSec;
+      const remaining = Math.max(totalBytes - writtenBytes, 0);
+      const etaSeconds = speedBytesPerSec > 0 ? Math.round(remaining / speedBytesPerSec) : 0;
+      onProgress({
+        writtenBytes,
+        totalBytes,
+        percent: totalBytes > 0 ? Math.min(100, (writtenBytes / totalBytes) * 100) : 0,
+        speedBytesPerSec,
+        etaSeconds
+      });
+    }
+  };
+
+  try {
+    if (info.format === 'raw') {
+      const readBuf = Buffer.allocUnsafe(BUF_SIZE);
+      let pos = 0;
+      while (pos < info.fileSize) {
+        if (shouldAbort && shouldAbort()) throw new Error('用户取消了写入');
+        const toRead = Math.min(readBuf.length, info.fileSize - pos);
+        const n = readExact(inFd, readBuf, 0, toRead, pos);
+        if (n <= 0) break;
+        await writeBytes(readBuf.subarray(0, n));
+        pos += n;
+        report();
+      }
+      await flushAcc(true);
+      report(true);
+      return { writtenBytes: totalSent, info };
+    }
+
+    const allChunks = [];
+    for (const part of info.partitions) {
+      for (const ch of part.chunks) {
+        allChunks.push(ch);
+      }
+    }
+    // Sort by sector start; if two chunks share the same start, prefer non-zero/non-ignore real data
+    allChunks.sort((a, b) => {
+      if (a.diskSectorStart !== b.diskSectorStart) return a.diskSectorStart - b.diskSectorStart;
+      const aEmpty = a.entryType === CHUNK_ZERO_FILL || a.entryType === CHUNK_IGNORE ? 1 : 0;
+      const bEmpty = b.entryType === CHUNK_ZERO_FILL || b.entryType === CHUNK_IGNORE ? 1 : 0;
+      return aEmpty - bEmpty;
+    });
+
+    let currentSector = 0;
+    for (const ch of allChunks) {
+      if (shouldAbort && shouldAbort()) throw new Error('用户取消了写入');
+      if (ch.diskSectorStart + ch.sectorCount <= currentSector) {
+        // Already covered by an earlier real partition chunk; skip duplicate placeholder
+        continue;
+      }
+
+      if (ch.diskSectorStart > currentSector) {
+        await writeZeros((ch.diskSectorStart - currentSector) * SECTOR_SIZE);
+        currentSector = ch.diskSectorStart;
+      }
+
+      const skipSectors = ch.diskSectorStart < currentSector ? currentSector - ch.diskSectorStart : 0;
+      const skipBytes = skipSectors * SECTOR_SIZE;
+      const expectedBytes = ch.sectorCount * SECTOR_SIZE;
+
+      if (ch.entryType === CHUNK_ZERO_FILL || ch.entryType === CHUNK_IGNORE) {
+        await writeZeros(expectedBytes - skipBytes);
+      } else if (ch.entryType === CHUNK_RAW) {
+        const rawBuf = Buffer.allocUnsafe(ch.compressedLength);
+        const n = readExact(inFd, rawBuf, 0, ch.compressedLength, info.dataForkOffset + ch.compressedOffset);
+        if (n !== ch.compressedLength) throw new Error('读取 DMG 原始数据块不完整，镜像可能损坏');
+        const fullBuf = rawBuf.length < expectedBytes ? Buffer.concat([rawBuf, Buffer.alloc(expectedBytes - rawBuf.length)]) : rawBuf.subarray(0, expectedBytes);
+        await writeBytes(skipBytes > 0 ? fullBuf.subarray(skipBytes) : fullBuf);
+      } else if (ch.entryType === CHUNK_ZLIB) {
+        const compBuf = Buffer.allocUnsafe(ch.compressedLength);
+        const n = readExact(inFd, compBuf, 0, ch.compressedLength, info.dataForkOffset + ch.compressedOffset);
+        if (n !== ch.compressedLength) throw new Error('读取 DMG zlib 压缩块不完整，镜像可能损坏');
+        const rawBuf = zlib.inflateSync(compBuf);
+        const fullBuf = rawBuf.length < expectedBytes ? Buffer.concat([rawBuf, Buffer.alloc(expectedBytes - rawBuf.length)]) : rawBuf.subarray(0, expectedBytes);
+        await writeBytes(skipBytes > 0 ? fullBuf.subarray(skipBytes) : fullBuf);
+      } else if (ch.entryType === CHUNK_BZIP2) {
+        const compBuf = Buffer.allocUnsafe(ch.compressedLength);
+        const n = readExact(inFd, compBuf, 0, ch.compressedLength, info.dataForkOffset + ch.compressedOffset);
+        if (n !== ch.compressedLength) throw new Error('读取 DMG bzip2 压缩块不完整，镜像可能损坏');
+        const rawBuf = Buffer.from(seekBzip.decode(compBuf));
+        const fullBuf = rawBuf.length < expectedBytes ? Buffer.concat([rawBuf, Buffer.alloc(expectedBytes - rawBuf.length)]) : rawBuf.subarray(0, expectedBytes);
+        await writeBytes(skipBytes > 0 ? fullBuf.subarray(skipBytes) : fullBuf);
+      } else if (ch.entryType === CHUNK_ADC) {
+        const compBuf = Buffer.allocUnsafe(ch.compressedLength);
+        const n = readExact(inFd, compBuf, 0, ch.compressedLength, info.dataForkOffset + ch.compressedOffset);
+        if (n !== ch.compressedLength) throw new Error('读取 DMG ADC 压缩块不完整，镜像可能损坏');
+        const rawBuf = decompressADC(compBuf, expectedBytes);
+        const fullBuf = rawBuf.length < expectedBytes ? Buffer.concat([rawBuf, Buffer.alloc(expectedBytes - rawBuf.length)]) : rawBuf.subarray(0, expectedBytes);
+        await writeBytes(skipBytes > 0 ? fullBuf.subarray(skipBytes) : fullBuf);
+      }
+
+      currentSector = ch.diskSectorStart + ch.sectorCount;
+      report();
+    }
+
+    await flushAcc(true);
+    report(true);
+    return { writtenBytes: totalSent, info };
+  } finally {
+    fs.closeSync(inFd);
+  }
+}
+
 module.exports = {
   SECTOR_SIZE,
   CHUNK_ZERO_FILL,
@@ -479,6 +697,7 @@ module.exports = {
   CHUNK_LZMA,
   inspectImage,
   streamImageToFd,
+  streamImageToWritable,
   verifyBootSignature,
   decompressADC,
   parseBlkxFromXml

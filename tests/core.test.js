@@ -6,10 +6,12 @@ const path = require('path');
 const http = require('http');
 const zlib = require('zlib');
 
+const { spawn } = require('child_process');
 const { loadBuiltinCatalog, validateCatalog } = require('../src/main/catalog');
 const {
   inspectImage,
   streamImageToFd,
+  streamImageToWritable,
   verifyBootSignature,
   decompressADC,
   CHUNK_ZERO_FILL,
@@ -24,6 +26,7 @@ const {
   listExternalDisks,
   pickPreferredWindowsDataDrive
 } = require('../src/main/disks');
+const { SafeRawDeviceWritable } = require('../src/main/udif-writer-cli');
 
 /**
  * Helper to build a valid synthetic Apple UDIF (.dmg) file containing:
@@ -282,6 +285,106 @@ test('aria2c probe validates working binary and safely falls back on unusable bi
     const good = probeAria2Binary();
     assert.equal(good.usable, true);
     assert.ok(good.path && good.path.endsWith('aria2c.exe'));
+  }
+});
+
+test('macOS SafeRawDeviceWritable defers first 1 MiB GPT head and writes >2.5 MiB aligned stream byte-for-byte', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-macraw-'));
+  try {
+    const size = 2560 * 1024; // 2.5 MiB
+    const expected = Buffer.alloc(size);
+    for (let i = 0; i < size; i++) expected[i] = (i * 3 + 5) & 0xff;
+    expected[510] = 0x55;
+    expected[511] = 0xaa;
+    Buffer.from('EFI PART', 'ascii').copy(expected, 512);
+
+    const srcPath = path.join(tmpDir, 'src.img');
+    const dstPath = path.join(tmpDir, 'dst.img');
+    fs.writeFileSync(srcPath, expected);
+
+    const outFd = fs.openSync(dstPath, 'w+');
+    try {
+      const sink = new SafeRawDeviceWritable(outFd, { maxTargetBytes: size * 2 });
+      const done = new Promise((resolve, reject) => {
+        sink.on('finish', resolve);
+        sink.on('error', reject);
+      });
+      await streamImageToWritable(srcPath, sink, { maxTargetBytes: size * 2 });
+      sink.end();
+      await done;
+
+      const ver = verifyBootSignature(outFd);
+      assert.equal(ver.valid, true);
+      assert.equal(ver.type, 'GPT');
+    } finally {
+      fs.closeSync(outFd);
+    }
+
+    const actual = fs.readFileSync(dstPath);
+    assert.equal(actual.length, expected.length);
+    assert.equal(actual.equals(expected), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Windows Win32 raw writer streams >2 MiB binary payload with deferred 1 MiB GPT head byte-for-byte', async () => {
+  if (process.platform !== 'win32') return;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-winraw-'));
+  try {
+    // Build a 2.5 MiB raw image with Protective MBR + GPT + binary bytes including 0x00, 0x0D, 0x0A, 0x1A (Ctrl+Z)
+    const size = 2560 * 1024; // 2.5 MiB (multiple of 4096)
+    const expected = Buffer.alloc(size);
+    for (let i = 0; i < size; i++) expected[i] = i & 0xff;
+    expected[510] = 0x55;
+    expected[511] = 0xaa;
+    Buffer.from('EFI PART', 'ascii').copy(expected, 512);
+
+    const srcPath = path.join(tmpDir, 'src.img');
+    const dstPath = path.join(tmpDir, 'dst.img');
+    fs.writeFileSync(srcPath, expected);
+
+    const psPath = path.join(__dirname, '..', 'src', 'main', 'win-raw-writer.ps1');
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        psPath,
+        '-ExpectedBytes',
+        String(size),
+        '-MaxDiskBytes',
+        String(size * 2),
+        '-TestOutputFile',
+        dstPath
+      ],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => (stdout += c.toString('utf8')));
+    child.stderr.on('data', (c) => (stderr += c.toString('utf8')));
+
+    const exitPromise = new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code) => resolve(code));
+    });
+
+    await streamImageToWritable(srcPath, child.stdin, { maxTargetBytes: size * 2 });
+    child.stdin.end();
+    const code = await exitPromise;
+
+    assert.equal(code, 0, `win-raw-writer failed: stderr=${stderr} stdout=${stdout}`);
+    assert.match(stdout, /DONE\|2621440\|GPT\|/);
+    const actual = fs.readFileSync(dstPath);
+    assert.equal(actual.length, expected.length);
+    assert.equal(actual.equals(expected), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

@@ -56,7 +56,7 @@ jobs:
         with:
           name: windows-installer
           path: |
-            dist/*-安装版.exe
+            dist/*Setup.exe
 
   build-macos:
     name: Build macOS (arm64 + x64 .dmg)
@@ -110,9 +110,9 @@ jobs:
 
           ### 请按你的电脑系统直接点击下方对应安装包下载（无需解压）：
 
-          - **Windows 7 / 8 / 10 / 11 电脑**：下载 `小果Mac启动盘-1.1.0-Win7-11-安装版.exe`（默认优先安装到 D/E/F/G 盘，避开 C 盘）
-          - **苹果电脑 M1 / M2 / M3 / M4 芯片（2020年底及以后新款 Mac）**：下载 `小果Mac启动盘-1.1.0-macOS-arm64.dmg`
-          - **苹果电脑 Intel 芯片（2020年及以前老款 Mac，支持 macOS 10.13 及以上）**：下载 `小果Mac启动盘-1.1.0-macOS-x64.dmg`
+          - **Windows 7 / 8 / 10 / 11 电脑**：下载 `XiaoGuo-MacUSB-1.1.1-Win7-11-Setup.exe`（安装后叫「小果Mac启动盘」，默认优先装到 D/E/F/G 盘）
+          - **苹果电脑 M1 / M2 / M3 / M4 芯片（2020年底及以后新款 Mac）**：下载 `XiaoGuo-MacUSB-1.1.1-macOS-arm64.dmg`
+          - **苹果电脑 Intel 芯片（2020年及以前老款 Mac，支持 macOS 10.13 及以上）**：下载 `XiaoGuo-MacUSB-1.1.1-macOS-x64.dmg`
           EOF
           if gh release view "$TAG_NAME" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" release-assets/* --repo "${{ github.repository }}" --clobber
