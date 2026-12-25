@@ -1,7 +1,7 @@
 {
   "name": "xiaoguo-macos-usb",
   "productName": "小果Mac启动盘",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "纯小白专用的 macOS 系统启动U盘一键制作工具（支持 Windows 7/8/10/11 与 macOS）",
   "main": "src/main/index.js",
   "author": "MacUSB Studio",
@@ -9,12 +9,10 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/core.test.js",
-    "build:win": "electron-builder --win nsis portable --x64 --publish never",
-    "build:win-nsis": "electron-builder --win nsis --x64 --publish never",
-    "build:win-portable": "electron-builder --win portable --x64 --publish never",
-    "build:mac": "electron-builder --mac dmg pkg --universal --publish never",
-    "build:mac-x64": "electron-builder --mac dmg pkg --x64 --publish never",
-    "build:mac-arm64": "electron-builder --mac dmg pkg --arm64 --publish never"
+    "build:win": "electron-builder --win nsis --x64 --publish never",
+    "build:mac": "electron-builder --mac dmg --universal --publish never",
+    "build:mac-x64": "electron-builder --mac dmg --x64 --publish never",
+    "build:mac-arm64": "electron-builder --mac dmg --arm64 --publish never"
   },
   "dependencies": {
     "seek-bzip": "^1.0.6"
@@ -48,10 +46,6 @@
         {
           "target": "nsis",
           "arch": ["x64"]
-        },
-        {
-          "target": "portable",
-          "arch": ["x64"]
         }
       ],
       "icon": "build/icon.ico",
@@ -78,9 +72,6 @@
       "unicode": true,
       "runAfterFinish": true
     },
-    "portable": {
-      "artifactName": "${productName}-${version}-Win7-11-绿色免安装版.${ext}"
-    },
     "mac": {
       "category": "public.app-category.utilities",
       "icon": "build/icon.icns",
@@ -89,10 +80,6 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["x64", "arm64"]
-        },
-        {
-          "target": "pkg",
           "arch": ["x64", "arm64"]
         }
       ],
@@ -111,10 +98,6 @@
         { "x": 140, "y": 190, "type": "file" },
         { "x": 400, "y": 190, "type": "link", "path": "/Applications" }
       ]
-    },
-    "pkg": {
-      "isRelocatable": false,
-      "overwriteAction": "upgrade"
     }
   }
 }

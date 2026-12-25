@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 concurrency:
   group: release-build
   cancel-in-progress: true
@@ -47,16 +50,16 @@ jobs:
           & ".\node_modules\7zip-bin\win\x64\7za.exe" x -y -bd "-x!darwin" $archive "-o$targetDir" | Out-Null
       - name: Run unit tests
         run: npm test
-      - name: Build Windows NSIS & Portable exe
+      - name: Build Windows NSIS installer exe
         run: npm run build:win
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-installers
+          name: windows-installer
           path: |
-            dist/*.exe
+            dist/*-安装版.exe
 
   build-macos:
-    name: Build macOS (arm64 + x64 .dmg & .pkg)
+    name: Build macOS (arm64 + x64 .dmg)
     runs-on: macos-latest
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -74,7 +77,7 @@ jobs:
           mkdir -p resources/bin/mac
       - name: Run unit tests
         run: npm test
-      - name: Build macOS arm64 & x64 .dmg & .pkg
+      - name: Build macOS arm64 & x64 .dmg
         run: |
           npm run build:mac-arm64
           npm run build:mac-x64
@@ -83,4 +86,37 @@ jobs:
           name: macos-installers
           path: |
             dist/*.dmg
-            dist/*.pkg
+
+  publish-release:
+    name: Publish GitHub Release Assets
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: List release files
+        run: ls -lh release-assets/
+      - name: Create or update GitHub Release with individual installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          cat << 'EOF' > release-notes.md
+          ## 小果Mac启动盘 ${{ github.ref_name }}（纯小白一键制作工具）
+
+          ### 请按你的电脑系统直接点击下方对应安装包下载（无需解压）：
+
+          - **Windows 7 / 8 / 10 / 11 电脑**：下载 `小果Mac启动盘-1.1.0-Win7-11-安装版.exe`（默认优先安装到 D/E/F/G 盘，避开 C 盘）
+          - **苹果电脑 M1 / M2 / M3 / M4 芯片（2020年底及以后新款 Mac）**：下载 `小果Mac启动盘-1.1.0-macOS-arm64.dmg`
+          - **苹果电脑 Intel 芯片（2020年及以前老款 Mac，支持 macOS 10.13 及以上）**：下载 `小果Mac启动盘-1.1.0-macOS-x64.dmg`
+          EOF
+          if gh release view "$TAG_NAME" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-assets/* --repo "${{ github.repository }}" --clobber
+            gh release edit "$TAG_NAME" --repo "${{ github.repository }}" --title "小果Mac启动盘 $TAG_NAME" --notes-file release-notes.md
+          else
+            gh release create "$TAG_NAME" release-assets/* --repo "${{ github.repository }}" --title "小果Mac启动盘 $TAG_NAME" --notes-file release-notes.md
+          fi
