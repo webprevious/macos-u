@@ -11,9 +11,12 @@ const state = {
   disks: [],
   selectedDisk: null,
   diskPollTimer: null,
+  jobMode: 'full', // 'full' | 'download-only'
   jobRunning: false,
   dlPaused: false,
   currentImagePath: null,
+  selectedMirrorId: 'auto', // 'auto' or specific mirror.id
+  mirrorBenchCache: {}, // versionId -> benchmark results
   countdownTimer: null,
   countdownLeft: 0
 };
@@ -227,6 +230,8 @@ function renderVersionGrid() {
 
     const tags = [];
     if (isRec) tags.push('<span class="tag tag-rec">★ 为你的年份推荐</span>');
+    if (v.hasAppleOfficial) tags.push('<span class="tag tag-apple">🍎 苹果官方满速源</span>');
+    if (v.mirrors && v.mirrors.length > 1) tags.push(`<span class="tag tag-multi">${v.mirrors.length} 条线路</span>`);
     if (v.badge) tags.push(`<span class="tag tag-badge">${v.badge}</span>`);
     if (v.wechatSupported) {
       tags.push('<span class="tag tag-wx">✓ 支持微信</span>');
@@ -268,6 +273,23 @@ function updateStep1Button() {
   }
   if (sub) {
     sub.textContent = ready ? `将制作 ${getSelectedImageTitle()}（需 ≥${getRequiredUsbGbLabel()}GB）` : '请先选择一个系统';
+  }
+  const dlBtn = $('btnDownloadOnly');
+  if (dlBtn) {
+    if (state.sourceMode === 'online' && state.selectedVersion) {
+      dlBtn.style.display = 'inline-flex';
+      dlBtn.disabled = false;
+      if (state.selectedVersion.localStatus === 'complete') {
+        dlBtn.textContent = '📂 已下载，打开文件';
+      } else if (state.selectedVersion.localStatus === 'partial') {
+        dlBtn.textContent = '⬇ 继续断点下载';
+      } else {
+        dlBtn.textContent = '⬇ 仅下载系统包';
+      }
+    } else {
+      dlBtn.style.display = 'none';
+      dlBtn.disabled = true;
+    }
   }
 }
 
@@ -425,9 +447,112 @@ function updateConfirmWipeBtn() {
   }
 }
 
+// ==================== Step 3: Download-Only Mode (No USB Required) ====================
+async function runDownloadOnlyJob() {
+  const v = state.selectedVersion;
+  if (!v) return;
+
+  // Refresh latest local file status first
+  state.catalog = await api.getCatalog();
+  const latestV = state.catalog.versions.find((x) => x.id === v.id) || v;
+  state.selectedVersion = latestV;
+  renderVersionGrid();
+  updateStep1Button();
+
+  if (latestV.localStatus === 'complete') {
+    await api.openFolder(latestV.localPath);
+    showToast('该系统镜像已下载完整，已为你打开文件所在位置！');
+    return;
+  }
+
+  state.jobMode = 'download-only';
+  goToStep(3);
+
+  state.jobRunning = true;
+  state.dlPaused = false;
+  state.currentImagePath = latestV.localPath;
+
+  $('jobErrorCard').style.display = 'none';
+  $('jobSuccessCard').style.display = 'none';
+  $('downloadOnlySuccessCard').style.display = 'none';
+  $('writeCard').style.display = 'none';
+  $('doNotUnplugBanner').style.display = 'none';
+  $('fixedFooter').style.display = 'block';
+  $('step3Hint').textContent = '仅下载模式：不会读取或清空任何 U 盘 / 移动硬盘，支持随时暂停断点续传';
+
+  $('jobSummaryCard').innerHTML = `
+    <div><strong>任务模式：</strong>仅高速下载系统镜像（不写盘）</div>
+    <div><strong>系统版本：</strong>${latestV.displayName}</div>
+    <div><strong>保存目录：</strong>${state.appInfo.settings.downloadDir}</div>
+  `;
+
+  $('dlStageBadge').className = 'stage-badge';
+  $('dlStageBadge').textContent = '仅下载模式';
+  $('dlMirrorText').textContent =
+    state.selectedMirrorId === 'auto'
+      ? `线路：自动测速择优（共 ${(latestV.mirrors || []).length} 条可用线路）`
+      : `线路：已手动指定`;
+  $('dlProgressBar').style.width = '0%';
+  $('dlPercentText').textContent = '0%';
+  $('dlSpeedText').textContent = '速度：--';
+  $('dlSizeText').textContent = `已下载：-- / ${fmtBytes(latestV.sizeBytes)}`;
+  $('dlEtaText').textContent = '剩余时间：--';
+  $('dlStateText').textContent = '正在准备高速下载...';
+  $('btnPauseResumeDl').style.display = 'inline-block';
+  $('btnPauseResumeDl').textContent = '⏸ 暂停（支持断点续传）';
+  $('btnCopyDlUrl').style.display = 'inline-block';
+  $('btnOpenImgFolder').style.display = 'inline-block';
+
+  try {
+    const dlResult = await api.startDownload({
+      url: latestV.url,
+      fileName: latestV.fileName,
+      expectedBytes: latestV.sizeBytes,
+      mirrors: latestV.mirrors || [],
+      preferredMirrorId: state.selectedMirrorId || 'auto'
+    });
+
+    if (dlResult.status === 'paused') {
+      state.dlPaused = true;
+      state.jobRunning = false;
+      $('dlStateText').textContent = '已暂停（进度已保存，随时可继续）';
+      $('btnPauseResumeDl').textContent = '▶ 继续断点下载';
+      return;
+    }
+    if (dlResult.status === 'cancelled') {
+      state.jobRunning = false;
+      $('dlStateText').textContent = '已取消下载';
+      return;
+    }
+
+    state.currentImagePath = dlResult.filePath;
+    state.jobRunning = false;
+    $('dlStageBadge').className = 'stage-badge done';
+    $('dlStateText').textContent = '✅ 系统镜像下载完成';
+    $('dlProgressBar').style.width = '100%';
+    $('dlPercentText').textContent = '100%';
+    $('btnPauseResumeDl').style.display = 'none';
+    $('fixedFooter').style.display = 'none';
+
+    // Refresh catalog so Step 1 immediately displays "已下载好"
+    state.catalog = await api.getCatalog();
+    state.selectedVersion = state.catalog.versions.find((x) => x.id === latestV.id) || latestV;
+    renderVersionGrid();
+    updateStep1Button();
+
+    $('dlOnlySuccessPath').textContent = `已保存至：${dlResult.filePath}（大小 ${fmtBytes(dlResult.sizeBytes || latestV.sizeBytes)}），未对任何 U 盘或移动硬盘进行写入。`;
+    $('downloadOnlySuccessCard').style.display = 'flex';
+  } catch (err) {
+    state.jobRunning = false;
+    $('jobErrorText').textContent = err && err.message ? err.message : String(err);
+    $('jobErrorCard').style.display = 'block';
+  }
+}
+
 // ==================== Step 3: Run Download -> Write Pipeline ====================
 async function runFullJob() {
   closeWipeConfirmModal();
+  state.jobMode = 'full';
   goToStep(3);
 
   const d = state.selectedDisk;
@@ -438,7 +563,10 @@ async function runFullJob() {
   // Reset UI cards
   $('jobErrorCard').style.display = 'none';
   $('jobSuccessCard').style.display = 'none';
+  $('downloadOnlySuccessCard').style.display = 'none';
+  $('writeCard').style.display = 'block';
   $('fixedFooter').style.display = 'block';
+  $('step3Hint').textContent = '全程自动运行，完成后会有装机图文教程';
   $('doNotUnplugBanner').style.display = 'none';
 
   $('jobSummaryCard').innerHTML = `
@@ -447,6 +575,7 @@ async function runFullJob() {
   `;
 
   $('dlStageBadge').className = 'stage-badge';
+  $('dlStageBadge').textContent = '阶段 1 / 2';
   $('wrStageBadge').className = 'stage-badge';
   $('dlProgressBar').style.width = '0%';
   $('wrProgressBar').style.width = '0%';
@@ -493,15 +622,21 @@ async function runFullJob() {
         $('dlEtaText').textContent = '0 秒';
         $('btnPauseResumeDl').style.display = 'none';
       } else {
-        // High-speed multi-thread download with resume!
-        $('dlStateText').textContent = '正在高速多线程下载...';
+        // High-speed multi-thread download with auto speed-test & failover!
+        $('dlStateText').textContent = '正在准备高速多线程下载...';
+        $('dlMirrorText').textContent =
+          state.selectedMirrorId === 'auto'
+            ? `线路：自动测速择优（共 ${(latestV.mirrors || []).length} 条可用线路）`
+            : `线路：已手动指定`;
         $('btnPauseResumeDl').style.display = 'inline-block';
         $('btnPauseResumeDl').textContent = '⏸ 暂停（支持断点续传）';
 
         const dlResult = await api.startDownload({
           url: latestV.url,
           fileName: latestV.fileName,
-          expectedBytes: latestV.sizeBytes
+          expectedBytes: latestV.sizeBytes,
+          mirrors: latestV.mirrors || [],
+          preferredMirrorId: state.selectedMirrorId || 'auto'
         });
 
         if (dlResult.status === 'paused') {
@@ -665,6 +800,7 @@ function bindEvents() {
   $('btnOpenDownloadDir').onclick = () => api.openFolder(state.appInfo.settings.downloadDir);
 
   // Step transitions
+  $('btnDownloadOnly').onclick = runDownloadOnlyJob;
   $('btnToStep2').onclick = () => goToStep(2);
   $('btnBackToStep1').onclick = () => goToStep(1);
   $('btnRefreshDisks').onclick = async () => {
@@ -682,6 +818,8 @@ function bindEvents() {
   $('btnPauseResumeDl').onclick = async () => {
     if (!state.dlPaused) {
       await api.pauseDownload();
+    } else if (state.jobMode === 'download-only') {
+      runDownloadOnlyJob();
     } else {
       runFullJob();
     }
@@ -697,18 +835,31 @@ function bindEvents() {
     api.openFolder(p);
   };
   $('btnCancelJob').onclick = async () => {
+    const backStep = state.jobMode === 'download-only' ? 1 : 2;
     if (!state.jobRunning) {
-      goToStep(2);
+      goToStep(backStep);
       return;
     }
     await api.cancelDownload();
     await api.cancelWrite();
     state.jobRunning = false;
     showToast('正在中止当前任务...');
-    goToStep(2);
+    goToStep(backStep);
   };
-  $('btnRetryJob').onclick = runFullJob;
-  $('btnBackAfterError').onclick = () => goToStep(2);
+  $('btnRetryJob').onclick = () => {
+    if (state.jobMode === 'download-only') runDownloadOnlyJob();
+    else runFullJob();
+  };
+  $('btnBackAfterError').onclick = () => goToStep(state.jobMode === 'download-only' ? 1 : 2);
+  $('btnDlOnlyOpenFile').onclick = () => {
+    const p = state.currentImagePath || (state.appInfo && state.appInfo.settings.downloadDir);
+    api.openFolder(p);
+  };
+  $('btnDlOnlyGoFlash').onclick = () => goToStep(2);
+  $('btnDlOnlyBackStep1').onclick = async () => {
+    await refreshAppInfoAndCatalog();
+    goToStep(1);
+  };
   $('btnMakeAnother').onclick = async () => {
     state.selectedDisk = null;
     await refreshAppInfoAndCatalog();
@@ -742,23 +893,134 @@ function bindEvents() {
   $('btnCloseTutorial').onclick = () => ($('tutorialModal').style.display = 'none');
   $('btnOkTutorial').onclick = () => ($('tutorialModal').style.display = 'none');
 
+  // Mirror benchmark / selector modal
+  const renderMirrorModalList = (version, benchResults = null) => {
+    const listEl = $('mirrorList');
+    listEl.innerHTML = '';
+    const mirrors = version.mirrors || [];
+    const benchMap = new Map((benchResults || []).map((r) => [r.id, r]));
+
+    // Auto option row
+    const autoRow = document.createElement('div');
+    autoRow.className = `mirror-row ${state.selectedMirrorId === 'auto' ? 'selected' : ''}`;
+    autoRow.onclick = () => {
+      state.selectedMirrorId = 'auto';
+      renderMirrorModalList(version, benchResults);
+    };
+    autoRow.innerHTML = `
+      <div class="mirror-row-left">
+        <strong>⚡ 自动测速选择最快线路（推荐）</strong>
+        <small>每次下载前自动并发测速，优先使用最快线路，遇断线自动切备用源</small>
+      </div>
+      <span class="mirror-speed-badge fast">智能择优</span>
+    `;
+    listEl.appendChild(autoRow);
+
+    for (const m of mirrors) {
+      const b = benchMap.get(m.id);
+      let badgeText = '待测速';
+      let badgeCls = '';
+      if (b === 'testing') {
+        badgeText = '测速中...';
+      } else if (b) {
+        if (b.ok) {
+          badgeText = `${fmtSpeed(b.speedBytesPerSec)} · ${b.latencyMs}ms`;
+          badgeCls = 'fast';
+        } else {
+          badgeText = `不可用 (${b.error || '超时'})`;
+          badgeCls = 'bad';
+        }
+      }
+      const row = document.createElement('div');
+      row.className = `mirror-row ${state.selectedMirrorId === m.id ? 'selected' : ''}`;
+      row.onclick = () => {
+        state.selectedMirrorId = m.id;
+        renderMirrorModalList(version, benchResults);
+      };
+      row.innerHTML = `
+        <div class="mirror-row-left">
+          <strong>${m.label}</strong>
+          <small>${m.url}</small>
+        </div>
+        <span class="mirror-speed-badge ${badgeCls}">${badgeText}</span>
+      `;
+      listEl.appendChild(row);
+    }
+  };
+
+  const runMirrorBench = async () => {
+    const v = state.selectedVersion;
+    if (!v || !v.mirrors || v.mirrors.length === 0) return;
+    $('btnRunMirrorBench').disabled = true;
+    $('btnRunMirrorBench').textContent = '测速中...';
+    const testingPlaceholder = v.mirrors.map((m) => ({ id: m.id, ok: false, error: '测速中...' }));
+    renderMirrorModalList(v, null);
+    document.querySelectorAll('#mirrorList .mirror-speed-badge:not(.fast)').forEach((el) => {
+      if (el.textContent === '待测速') el.textContent = '测速中...';
+    });
+    try {
+      const results = await api.benchmarkMirrors(v.mirrors);
+      state.mirrorBenchCache[v.id] = results;
+      renderMirrorModalList(v, results);
+    } catch (err) {
+      showToast(`测速失败：${err.message || err}`);
+    } finally {
+      $('btnRunMirrorBench').disabled = false;
+      $('btnRunMirrorBench').textContent = '⚡ 重新测速';
+    }
+  };
+
+  $('btnMirrorSpeedTest').onclick = async () => {
+    if (!state.selectedVersion) {
+      showToast('请先选择一个系统版本再测速');
+      return;
+    }
+    $('mirrorModalTitle').textContent = `📶 下载线路测速与切换 - ${state.selectedVersion.displayName}`;
+    $('mirrorModal').style.display = 'flex';
+    const cached = state.mirrorBenchCache[state.selectedVersion.id];
+    renderMirrorModalList(state.selectedVersion, cached || null);
+    if (!cached) {
+      runMirrorBench();
+    }
+  };
+  $('btnRunMirrorBench').onclick = runMirrorBench;
+  $('btnCloseMirror').onclick = () => ($('mirrorModal').style.display = 'none');
+  $('btnOkMirror').onclick = () => {
+    $('mirrorModal').style.display = 'none';
+    showToast(state.selectedMirrorId === 'auto' ? '已设为自动测速择优' : '已切换指定下载线路');
+  };
+
   // Settings modal
   $('btnSettings').onclick = () => {
     $('setDownloadDir').value = state.appInfo.settings.downloadDir || '';
     $('setFreeSpaceHint').textContent =
       state.appInfo.freeBytes > 0 ? `该盘剩余可用空间：${fmtBytes(state.appInfo.freeBytes)}` : '';
     $('setConnections').value = String(state.appInfo.settings.connections || 8);
+    $('setAutoSpeedTest').checked = state.appInfo.settings.autoSpeedTest !== false;
     $('setRemoteCatalogUrl').value = state.appInfo.settings.remoteCatalogUrl || '';
+    $('appleOfficialSettingsRow').style.display = state.appInfo.platform === 'darwin' ? 'flex' : 'none';
     $('catalogStatusHint').textContent = `当前清单版本：${state.catalog.catalogVersion || '内置'}（共 ${state.catalog.versions.length} 个系统）`;
     $('settingsModal').style.display = 'flex';
   };
   $('btnCloseSettings').onclick = () => ($('settingsModal').style.display = 'none');
   $('btnSaveSettings').onclick = async () => {
     const connections = Number($('setConnections').value) || 8;
+    const autoSpeedTest = $('setAutoSpeedTest').checked;
     const remoteCatalogUrl = $('setRemoteCatalogUrl').value.trim();
-    state.appInfo.settings = await api.saveSettings({ connections, remoteCatalogUrl });
+    state.appInfo.settings = await api.saveSettings({ connections, autoSpeedTest, remoteCatalogUrl });
     $('settingsModal').style.display = 'none';
     showToast('设置已保存');
+  };
+  $('btnRefreshAppleOfficial').onclick = async () => {
+    try {
+      $('appleOfficialHint').textContent = '正在连接苹果官方服务器同步最新高速直链...';
+      state.catalog = await api.refreshAppleOfficial();
+      renderVersionGrid();
+      $('appleOfficialHint').textContent = '✅ 已同步最新苹果官方高速 CDN 列表！';
+      showToast('已同步最新苹果官方高速源');
+    } catch (err) {
+      $('appleOfficialHint').textContent = `同步失败：${err.message || err}`;
+    }
   };
   $('btnRefreshCatalog').onclick = async () => {
     const url = $('setRemoteCatalogUrl').value.trim();
@@ -787,6 +1049,33 @@ function bindEvents() {
     $('dlSpeedText').textContent = `速度：${fmtSpeed(p.speedBytesPerSec)}（${p.connections || 1} 线程）`;
     $('dlSizeText').textContent = `已下载：${fmtBytes(p.downloadedBytes)} / ${fmtBytes(p.totalBytes)}`;
     $('dlEtaText').textContent = `剩余时间：${fmtEta(p.etaSeconds)}`;
+    if (p.mirrorLabel) {
+      $('dlMirrorText').textContent = `⚡ 当前使用线路：${p.mirrorLabel}`;
+    }
+  });
+
+  api.onDownloadMirror((ev) => {
+    if (!ev) return;
+    if (ev.message) {
+      $('dlMirrorText').textContent = `⚡ ${ev.message}`;
+    }
+    if (ev.type === 'probing') {
+      $('dlStateText').textContent = '正在自动测速择优...';
+    } else if (ev.type === 'active') {
+      $('dlStateText').textContent = '正在高速多线程下载...';
+    } else if (ev.type === 'failover') {
+      $('dlStateText').textContent = '线路波动，正在自动切换备用源...';
+    }
+  });
+
+  api.onCatalogUpdated((updated) => {
+    if (!updated || !updated.versions) return;
+    state.catalog = updated;
+    if (state.selectedVersion) {
+      state.selectedVersion = updated.versions.find((x) => x.id === state.selectedVersion.id) || state.selectedVersion;
+    }
+    renderVersionGrid();
+    updateStep1Button();
   });
 
   api.onWriteProgress((p) => {

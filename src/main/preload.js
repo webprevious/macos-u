@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('macUsbApi', {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
   getCatalog: () => ipcRenderer.invoke('catalog:get'),
   refreshRemoteCatalog: (url) => ipcRenderer.invoke('catalog:refresh', url),
+  refreshAppleOfficial: () => ipcRenderer.invoke('catalog:refreshApple'),
+  benchmarkMirrors: (mirrors) => ipcRenderer.invoke('mirrors:benchmark', mirrors),
   listDisks: () => ipcRenderer.invoke('disks:list'),
   getFreeSpace: (dir) => ipcRenderer.invoke('fs:freeSpace', dir),
   chooseDownloadDir: () => ipcRenderer.invoke('dialog:chooseDownloadDir'),
@@ -24,6 +26,16 @@ contextBridge.exposeInMainWorld('macUsbApi', {
     const handler = (_, data) => cb(data);
     ipcRenderer.on('download:progress', handler);
     return () => ipcRenderer.removeListener('download:progress', handler);
+  },
+  onDownloadMirror: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('download:mirror', handler);
+    return () => ipcRenderer.removeListener('download:mirror', handler);
+  },
+  onCatalogUpdated: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('catalog:updated', handler);
+    return () => ipcRenderer.removeListener('catalog:updated', handler);
   },
   onWriteProgress: (cb) => {
     const handler = (_, data) => cb(data);

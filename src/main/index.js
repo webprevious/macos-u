@@ -4,13 +4,14 @@ const os = require('os');
 const path = require('path');
 
 const { loadActiveCatalog, refreshRemoteCatalog, annotateLocalDownloadStatus } = require('./catalog');
+const { fetchAppleOfficialInstallers } = require('./apple-catalog');
 const {
   listExternalDisks,
   checkIsAdmin,
   getFreeDiskSpace,
   pickPreferredWindowsDataDrive
 } = require('./disks');
-const { HighSpeedDownloader } = require('./downloader');
+const { HighSpeedDownloader, benchmarkMirrors } = require('./downloader');
 const { inspectImage } = require('./udif');
 const { DiskWriter } = require('./writer');
 
@@ -41,6 +42,8 @@ async function loadSettings() {
   const defaults = {
     downloadDir: await resolveDefaultDownloadDir(),
     connections: 8,
+    autoSpeedTest: true,
+    preferredMirrorId: 'auto',
     remoteCatalogUrl: ''
   };
   try {
@@ -124,16 +127,30 @@ function registerIpc() {
 
   ipcMain.handle('catalog:get', async () => {
     const settings = await loadSettings();
-    const catalog = loadActiveCatalog(app.getPath('userData'));
-    return annotateLocalDownloadStatus(catalog, settings.downloadDir);
+    const userDataDir = app.getPath('userData');
+    const catalog = loadActiveCatalog(userDataDir);
+    return annotateLocalDownloadStatus(catalog, settings.downloadDir, { userDataDir });
   });
 
   ipcMain.handle('catalog:refresh', async (_, remoteUrl) => {
     const settings = await loadSettings();
+    const userDataDir = app.getPath('userData');
     const targetUrl = (remoteUrl || settings.remoteCatalogUrl || '').trim();
-    const updated = await refreshRemoteCatalog(targetUrl, app.getPath('userData'));
+    const updated = await refreshRemoteCatalog(targetUrl, userDataDir);
     await saveSettings({ remoteCatalogUrl: targetUrl });
-    return annotateLocalDownloadStatus(updated, settings.downloadDir);
+    return annotateLocalDownloadStatus(updated, settings.downloadDir, { userDataDir });
+  });
+
+  ipcMain.handle('catalog:refreshApple', async () => {
+    const settings = await loadSettings();
+    const userDataDir = app.getPath('userData');
+    const appleOfficialMap = await fetchAppleOfficialInstallers(userDataDir, { forceRefresh: true });
+    const catalog = loadActiveCatalog(userDataDir);
+    return annotateLocalDownloadStatus(catalog, settings.downloadDir, { userDataDir, appleOfficialMap });
+  });
+
+  ipcMain.handle('mirrors:benchmark', async (_, mirrors) => {
+    return benchmarkMirrors(mirrors || [], { timeoutMs: 4500 });
   });
 
   ipcMain.handle('disks:list', async () => {
@@ -216,13 +233,29 @@ function registerIpc() {
       );
     }
 
-    return downloader.download({
-      url: opts.url,
+    const mirrors =
+      Array.isArray(opts.mirrors) && opts.mirrors.length > 0
+        ? opts.mirrors
+        : [
+            {
+              id: 'primary',
+              label: '主力线路（国内直链）',
+              url: opts.url,
+              fileName: opts.fileName,
+              sizeBytes: opts.expectedBytes || 0,
+              kind: 'usb-dmg',
+              platform: 'all'
+            }
+          ];
+
+    return downloader.downloadWithMirrors({
+      mirrors,
+      preferredMirrorId: opts.preferredMirrorId || settings.preferredMirrorId || 'auto',
+      autoSpeedTest: opts.autoSpeedTest !== undefined ? opts.autoSpeedTest : settings.autoSpeedTest !== false,
       saveDir,
-      fileName: opts.fileName,
-      expectedBytes: opts.expectedBytes || 0,
       connections: opts.connections || settings.connections || 8,
-      onProgress: (p) => sendToRenderer('download:progress', p)
+      onProgress: (p) => sendToRenderer('download:progress', p),
+      onMirrorEvent: (ev) => sendToRenderer('download:mirror', ev)
     });
   });
 
@@ -254,6 +287,26 @@ function registerIpc() {
 app.whenReady().then(() => {
   registerIpc();
   createWindow();
+
+  // On macOS, silently refresh live Apple Official CDN InstallAssistant.pkg catalog in background
+  if (process.platform === 'darwin') {
+    const userDataDir = app.getPath('userData');
+    fetchAppleOfficialInstallers(userDataDir)
+      .then(async (appleOfficialMap) => {
+        if (appleOfficialMap && Object.keys(appleOfficialMap).length > 0) {
+          const settings = await loadSettings();
+          const catalog = loadActiveCatalog(userDataDir);
+          const annotated = annotateLocalDownloadStatus(catalog, settings.downloadDir, {
+            userDataDir,
+            appleOfficialMap
+          });
+          sendToRenderer('catalog:updated', annotated);
+        }
+      })
+      .catch(() => {
+        // non-fatal when offline
+      });
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

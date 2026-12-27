@@ -77,11 +77,6 @@ function resolveAria2Binary() {
 
 let cachedAria2Probe = null;
 
-/**
- * Verifies that aria2c not only exists on disk, but can actually execute cleanly
- * on the current OS version (guards against macOS 10.13-12 dylib/minos mismatches
- * or Windows security tools blocking the binary).
- */
 function probeAria2Binary(customPath) {
   if (!customPath && cachedAria2Probe) return cachedAria2Probe;
   const binPath = customPath || resolveAria2Binary();
@@ -110,6 +105,149 @@ function probeAria2Binary(customPath) {
   }
 }
 
+/**
+ * Lightweight real-throughput probe for a single mirror URL.
+ * Fetches up to 256 KiB (via Range header, following redirects) within timeoutMs
+ * and computes real TTFB latency + measured throughput in bytes/sec.
+ */
+function probeMirrorSpeed(mirror, { timeoutMs = 4500, sampleBytes = 256 * 1024, maxRedirects = 5 } = {}) {
+  return new Promise((resolve) => {
+    const startTs = Date.now();
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve({
+        id: mirror.id,
+        label: mirror.label,
+        url: mirror.url,
+        fileName: mirror.fileName,
+        kind: mirror.kind || 'usb-dmg',
+        platform: mirror.platform || 'all',
+        sizeBytes: mirror.sizeBytes || 0,
+        ...payload
+      });
+    };
+
+    const doRequest = (targetUrl, depth) => {
+      if (depth > maxRedirects) {
+        finish({ ok: false, latencyMs: Date.now() - startTs, speedBytesPerSec: 0, error: '重定向次数过多' });
+        return;
+      }
+      let lib;
+      try {
+        lib = targetUrl.startsWith('https://') ? https : http;
+      } catch (_) {
+        finish({ ok: false, latencyMs: 0, speedBytesPerSec: 0, error: '无效地址' });
+        return;
+      }
+
+      const req = lib.get(
+        targetUrl,
+        {
+          headers: {
+            'User-Agent': DEFAULT_UA,
+            Range: `bytes=0-${sampleBytes - 1}`
+          },
+          timeout: timeoutMs
+        },
+        (res) => {
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            res.resume();
+            let nextUrl = res.headers.location;
+            if (nextUrl.startsWith('/')) {
+              const u = new URL(targetUrl);
+              nextUrl = `${u.protocol}//${u.host}${nextUrl}`;
+            }
+            doRequest(nextUrl, depth + 1);
+            return;
+          }
+          if (res.statusCode !== 200 && res.statusCode !== 206) {
+            res.resume();
+            finish({
+              ok: false,
+              statusCode: res.statusCode,
+              latencyMs: Date.now() - startTs,
+              speedBytesPerSec: 0,
+              error: `HTTP ${res.statusCode}`
+            });
+            return;
+          }
+
+          const ttfbMs = Date.now() - startTs;
+          const dataStart = Date.now();
+          let received = 0;
+
+          // Parse total size from Content-Range or Content-Length
+          let detectedTotal = mirror.sizeBytes || 0;
+          const cr = String(res.headers['content-range'] || '');
+          const crMatch = /\/(\d+)$/.exec(cr);
+          if (crMatch) detectedTotal = Number(crMatch[1]) || detectedTotal;
+          else if (res.statusCode === 200 && res.headers['content-length']) {
+            detectedTotal = Number(res.headers['content-length']) || detectedTotal;
+          }
+
+          const doneRead = () => {
+            const dlSec = Math.max((Date.now() - dataStart) / 1000, 0.05);
+            const speed = Math.round(received / dlSec);
+            finish({
+              ok: received > 0,
+              statusCode: res.statusCode,
+              supportsRange: res.statusCode === 206 || String(res.headers['accept-ranges'] || '').toLowerCase() === 'bytes',
+              sizeBytes: detectedTotal,
+              latencyMs: ttfbMs,
+              sampleReceived: received,
+              speedBytesPerSec: speed,
+              error: received > 0 ? '' : '未收到数据'
+            });
+          };
+
+          res.on('data', (chunk) => {
+            received += chunk.length;
+            if (received >= sampleBytes) {
+              req.destroy();
+              doneRead();
+            }
+          });
+          res.on('end', doneRead);
+          res.on('error', (err) => {
+            if (received >= 16 * 1024) doneRead();
+            else finish({ ok: false, latencyMs: Date.now() - startTs, speedBytesPerSec: 0, error: err.message });
+          });
+        }
+      );
+
+      req.on('timeout', () => {
+        req.destroy();
+        finish({ ok: false, latencyMs: Date.now() - startTs, speedBytesPerSec: 0, error: '连接超时' });
+      });
+      req.on('error', (err) => {
+        finish({ ok: false, latencyMs: Date.now() - startTs, speedBytesPerSec: 0, error: err.message });
+      });
+    };
+
+    doRequest(mirror.url, 0);
+  });
+}
+
+/**
+ * Concurrently benchmarks all compatible mirrors and returns them ranked fastest-first.
+ */
+async function benchmarkMirrors(mirrors, options = {}) {
+  const list = (mirrors || []).filter((m) => m && m.url && (m.platform === 'all' || !m.platform || m.platform === process.platform));
+  if (list.length === 0) return [];
+  const results = await Promise.all(list.map((m) => probeMirrorSpeed(m, options)));
+  results.sort((a, b) => {
+    if (a.ok !== b.ok) return a.ok ? -1 : 1;
+    // Slight bonus for Apple Official CDN on macOS when speeds are comparable
+    const scoreA = a.speedBytesPerSec * (a.kind === 'apple-pkg' ? 1.15 : 1);
+    const scoreB = b.speedBytesPerSec * (b.kind === 'apple-pkg' ? 1.15 : 1);
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return (a.latencyMs || 99999) - (b.latencyMs || 99999);
+  });
+  return results;
+}
+
 class HighSpeedDownloader extends EventEmitter {
   constructor() {
     super();
@@ -125,7 +263,7 @@ class HighSpeedDownloader extends EventEmitter {
       hasAria2: probe.usable,
       aria2Path: probe.path,
       fallbackReason: probe.usable ? '' : probe.reason,
-      engineLabel: probe.usable ? '内置 aria2c 高速多线程引擎' : '内置多线程分段下载引擎'
+      engineLabel: probe.usable ? '内置 aria2c 多线程稳速引擎' : '内置多线程分段稳速引擎'
     };
   }
 
@@ -160,7 +298,130 @@ class HighSpeedDownloader extends EventEmitter {
     this.activeHttpReqs.clear();
   }
 
-  async download({ url, saveDir, fileName, expectedBytes = 0, connections = 8, onProgress }) {
+  /**
+   * Smart multi-mirror download with optional automatic speed test & automatic failover.
+   */
+  async downloadWithMirrors({
+    mirrors,
+    preferredMirrorId = 'auto',
+    autoSpeedTest = true,
+    saveDir,
+    connections = 8,
+    onProgress,
+    onMirrorEvent
+  }) {
+    this.aborted = false;
+    this.paused = false;
+
+    const compatible = (mirrors || []).filter(
+      (m) => m && m.url && (!m.platform || m.platform === 'all' || m.platform === process.platform)
+    );
+    if (compatible.length === 0) {
+      throw new Error('没有适用于当前系统的可用镜像下载地址');
+    }
+
+    let ordered = [...compatible];
+
+    if (preferredMirrorId && preferredMirrorId !== 'auto') {
+      const idx = ordered.findIndex((m) => m.id === preferredMirrorId);
+      if (idx > 0) {
+        const [picked] = ordered.splice(idx, 1);
+        ordered.unshift(picked);
+      }
+    } else if (autoSpeedTest && ordered.length > 1) {
+      // Check if any mirror already has a partial resumable download on disk; prefer continuing it unless dead
+      const partialExisting = ordered.find((m) => {
+        const fp = path.join(saveDir, m.fileName);
+        return fs.existsSync(fp) && (fs.existsSync(`${fp}.aria2`) || fs.existsSync(`${fp}.partmeta.json`));
+      });
+
+      if (typeof onMirrorEvent === 'function') {
+        onMirrorEvent({ type: 'probing', message: `正在对 ${ordered.length} 条下载线路自动测速择优（约 3 秒）...` });
+      }
+      const ranked = await benchmarkMirrors(ordered, { timeoutMs: 4000 });
+      if (this.aborted || this.paused) {
+        return { status: this.paused ? 'paused' : 'cancelled' };
+      }
+
+      const healthy = ranked.filter((r) => r.ok);
+      if (healthy.length > 0) {
+        // Keep healthy mirrors ranked fastest-first, followed by any slower/timed-out mirrors as last resort
+        const dead = ranked.filter((r) => !r.ok);
+        ordered = [...healthy, ...dead];
+        // If user had an unfinished breakpoint file on a healthy mirror whose speed is decent, keep resuming it
+        if (partialExisting) {
+          const match = healthy.find((h) => h.id === partialExisting.id);
+          if (match && match.speedBytesPerSec >= healthy[0].speedBytesPerSec * 0.5) {
+            ordered = [match, ...ordered.filter((x) => x.id !== match.id)];
+          }
+        }
+        if (typeof onMirrorEvent === 'function') {
+          onMirrorEvent({
+            type: 'selected',
+            mirror: ordered[0],
+            ranked,
+            message: `测速完成，已自动选用最快线路：${ordered[0].label}`
+          });
+        }
+      }
+    }
+
+    let lastErr = null;
+    for (let i = 0; i < ordered.length; i++) {
+      const mirror = ordered[i];
+      if (this.aborted || this.paused) {
+        return { status: this.paused ? 'paused' : 'cancelled' };
+      }
+
+      if (typeof onMirrorEvent === 'function') {
+        onMirrorEvent({
+          type: 'active',
+          mirror,
+          attempt: i + 1,
+          totalMirrors: ordered.length,
+          message:
+            i === 0
+              ? `当前线路：${mirror.label}`
+              : `上一条线路不稳定，已自动切换至备用线路：${mirror.label}`
+        });
+      }
+
+      try {
+        const res = await this.download({
+          url: mirror.url,
+          saveDir,
+          fileName: mirror.fileName,
+          expectedBytes: mirror.sizeBytes || 0,
+          connections,
+          mirrorLabel: mirror.label,
+          onProgress
+        });
+        return {
+          ...res,
+          mirror
+        };
+      } catch (err) {
+        lastErr = err;
+        if (this.aborted || this.paused) {
+          return { status: this.paused ? 'paused' : 'cancelled', mirror };
+        }
+        // Continue to next mirror on network error
+        if (i + 1 < ordered.length && typeof onMirrorEvent === 'function') {
+          onMirrorEvent({
+            type: 'failover',
+            failedMirror: mirror,
+            nextMirror: ordered[i + 1],
+            reason: err.message,
+            message: `线路「${mirror.label}」连接中断，正在自动切换至「${ordered[i + 1].label}」...`
+          });
+        }
+      }
+    }
+
+    throw lastErr || new Error('所有下载线路均失败，请检查网络后重试');
+  }
+
+  async download({ url, saveDir, fileName, expectedBytes = 0, connections = 8, mirrorLabel = '', onProgress }) {
     this.aborted = false;
     this.paused = false;
     fs.mkdirSync(saveDir, { recursive: true });
@@ -168,6 +429,27 @@ class HighSpeedDownloader extends EventEmitter {
     const outPath = path.join(saveDir, fileName);
     const probe = probeAria2Binary();
     const safeConns = Math.max(1, Math.min(16, Number(connections) || 8));
+
+    // Smooth speed/ETA with EMA so UI doesn't jump wildly when server fluctuates
+    let emaSpeed = 0;
+    const smoothProgress = (p) => {
+      if (typeof onProgress !== 'function') return;
+      const rawSpeed = p.speedBytesPerSec || 0;
+      if (rawSpeed > 0) {
+        emaSpeed = emaSpeed > 0 ? Math.round(emaSpeed * 0.65 + rawSpeed * 0.35) : rawSpeed;
+      } else {
+        emaSpeed = Math.round(emaSpeed * 0.5);
+      }
+      const remaining = Math.max((p.totalBytes || expectedBytes) - (p.downloadedBytes || 0), 0);
+      const smoothEta = emaSpeed > 0 ? Math.round(remaining / emaSpeed) : p.etaSeconds || 0;
+      onProgress({
+        ...p,
+        speedBytesPerSec: emaSpeed,
+        rawSpeedBytesPerSec: rawSpeed,
+        etaSeconds: smoothEta,
+        mirrorLabel
+      });
+    };
 
     if (probe.usable && probe.path) {
       try {
@@ -179,11 +461,9 @@ class HighSpeedDownloader extends EventEmitter {
           outPath,
           expectedBytes,
           connections: safeConns,
-          onProgress
+          onProgress: smoothProgress
         });
       } catch (err) {
-        // If aria2c failed immediately before transferring data (e.g. OS loader/dylib error),
-        // transparently fall back to the built-in Node multi-range downloader!
         if (!this.aborted && !this.paused && err && err.canFallbackToBuiltin) {
           cachedAria2Probe = { usable: false, path: null, reason: err.message };
           return this._downloadWithNodeMultiRange({
@@ -191,7 +471,7 @@ class HighSpeedDownloader extends EventEmitter {
             outPath,
             expectedBytes,
             connections: Math.min(safeConns, 8),
-            onProgress
+            onProgress: smoothProgress
           });
         }
         throw err;
@@ -203,24 +483,36 @@ class HighSpeedDownloader extends EventEmitter {
       outPath,
       expectedBytes,
       connections: Math.min(safeConns, 8),
-      onProgress
+      onProgress: smoothProgress
     });
   }
 
   _downloadWithAria2({ aria2Path, url, saveDir, fileName, outPath, expectedBytes, connections, onProgress }) {
     return new Promise((resolve, reject) => {
+      // Stability & anti-stall optimizations:
+      // - disk-cache=64M prevents mechanical HDD flush stalls (eliminates sawtooth speed drops)
+      // - lowest-speed-limit=25K kills dead-slow/throttled TCP sockets and reopens fast ones
+      // - disable-ipv6=true & async-dns=false eliminate home-router IPv6/DNS stalls
+      // - min-split-size=1M & stream-piece-selector=geom smooth out multi-thread tail latency
+      const splitCount = Math.min(16, Math.max(connections, 12));
       const args = [
         '--continue=true',
         `--dir=${saveDir}`,
         `--out=${fileName}`,
         `--max-connection-per-server=${connections}`,
-        `--split=${connections}`,
-        '--min-split-size=2M',
+        `--split=${splitCount}`,
+        '--min-split-size=1M',
+        '--stream-piece-selector=geom',
+        '--disk-cache=64M',
         '--file-allocation=none',
-        '--max-tries=0',
-        '--retry-wait=3',
-        '--timeout=25',
-        '--connect-timeout=15',
+        '--lowest-speed-limit=25K',
+        '--max-tries=8',
+        '--retry-wait=2',
+        '--timeout=15',
+        '--connect-timeout=10',
+        '--disable-ipv6=true',
+        '--async-dns=false',
+        '--enable-http-keep-alive=true',
         '--auto-file-renaming=false',
         '--allow-overwrite=true',
         '--summary-interval=1',
@@ -388,13 +680,16 @@ class HighSpeedDownloader extends EventEmitter {
     }, 1000);
 
     const runSegment = async (seg) => {
+      let failures = 0;
       while (!this.aborted && (seg.end < 0 || seg.current <= seg.end)) {
         try {
           await this._downloadRangeChunk(url, seg, fd, supportsRange);
           if (seg.end < 0) break;
         } catch (err) {
           if (this.aborted) break;
-          await new Promise((r) => setTimeout(r, 2000));
+          failures++;
+          if (failures >= 6) throw err;
+          await new Promise((r) => setTimeout(r, 1500 * failures));
         }
       }
     };
@@ -466,7 +761,7 @@ class HighSpeedDownloader extends EventEmitter {
       if (supportsRange && seg.end >= 0) {
         headers.Range = `bytes=${seg.current}-${seg.end}`;
       }
-      const req = lib.get(url, { headers, timeout: 25000 }, (res) => {
+      const req = lib.get(url, { headers, timeout: 20000 }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           this.activeHttpReqs.delete(req);
@@ -514,5 +809,7 @@ module.exports = {
   parseHumanSize,
   parseEtaSeconds,
   resolveAria2Binary,
-  probeAria2Binary
+  probeAria2Binary,
+  probeMirrorSpeed,
+  benchmarkMirrors
 };

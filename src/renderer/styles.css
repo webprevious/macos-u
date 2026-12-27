@@ -401,6 +401,102 @@ body {
   color: #8a5a00;
 }
 
+.tag-apple {
+  background: #e7f6ec;
+  color: #0b6e2e;
+  border: 1px solid #a6dfb8;
+}
+
+.tag-multi {
+  background: #eef3ff;
+  color: #2f54eb;
+}
+
+.mirror-live-bar {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: #0058bd;
+  background: #f0f7ff;
+  border: 1px solid #cfe3ff;
+  border-radius: 8px;
+  padding: 5px 10px;
+}
+
+.inline-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inline-check input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.mirror-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mirror-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  background: #fff;
+  transition: all 0.15s;
+}
+
+.mirror-row:hover {
+  border-color: #9dc5f8;
+}
+
+.mirror-row.selected {
+  border-color: var(--primary);
+  background: #f0f7ff;
+}
+
+.mirror-row-left strong {
+  display: block;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.mirror-row-left small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.mirror-speed-badge {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: #eef2f8;
+  color: #4b5568;
+}
+
+.mirror-speed-badge.fast {
+  background: #dff5e5;
+  color: #137333;
+}
+
+.mirror-speed-badge.bad {
+  background: #fdecec;
+  color: #c5221f;
+}
+
 .vc-meta {
   font-size: 12.5px;
   color: var(--muted);
@@ -664,6 +760,25 @@ body {
 
 .save-dir-subline strong {
   color: var(--text);
+}
+
+.footer-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.btn-dl-only {
+  border: 1.5px solid #aac9f5;
+  background: #f2f7ff;
+  color: #0058bd;
+  padding: 12px 16px;
+}
+
+.btn-dl-only:hover:not(:disabled) {
+  background: #e2efff;
+  border-color: var(--primary);
 }
 
 .btn-next-highlight {

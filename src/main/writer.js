@@ -84,6 +84,20 @@ class DiskWriter {
       // 1. Live re-verification of external USB flash / HDD device (NEVER allows internal/system disk)
       const disk = await assertSafeTargetDisk(targetDeviceId, expectedSizeBytes);
 
+      const isApplePkg = imagePath.toLowerCase().endsWith('.pkg');
+      if (isApplePkg) {
+        if (process.platform !== 'darwin') {
+          throw new Error('苹果官方 InstallAssistant.pkg 仅支持在 macOS 电脑上通过 createinstallmedia 制作启动盘，Windows 请使用可引导 .dmg 线路');
+        }
+        const pkgSize = fs.statSync(imagePath).size;
+        if (disk.sizeBytes < pkgSize + 1024 * 1024 * 1024) {
+          const needGb = ((pkgSize + 1024 ** 3) / 1000 ** 3).toFixed(1);
+          const haveGb = (disk.sizeBytes / 1000 ** 3).toFixed(1);
+          throw new Error(`容量不足！苹果官方安装器写入需要约 ${needGb} GB，你的${disk.kindLabel}仅有 ${haveGb} GB`);
+        }
+        return await this._writeMacOSApplePkg(imagePath, disk, emit);
+      }
+
       // 2. Inspect DMG / raw image before touching a single sector on the USB drive
       const imgInfo = inspectImage(imagePath);
       if (imgInfo.unsupportedChunkTypes.length > 0) {
@@ -402,6 +416,109 @@ class DiskWriter {
         ok: true,
         writtenBytes: (lastDone && lastDone.writtenBytes) || imgInfo.uncompressedBytes,
         verification: (lastDone && lastDone.verification) || { valid: true, type: 'GPT', detail: '写入完成' },
+        elapsedMs: Date.now() - startMs
+      };
+    } finally {
+      clearInterval(pollTimer);
+      try {
+        if (fs.existsSync(statusFile)) fs.unlinkSync(statusFile);
+        if (fs.existsSync(cancelFile)) fs.unlinkSync(cancelFile);
+      } catch (_) {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * macOS Apple Official InstallAssistant.pkg writer (Scheme B).
+   * Runs apple-pkg-writer.js elevated via osascript -> diskutil eraseDisk + pkgutil + createinstallmedia.
+   */
+  async _writeMacOSApplePkg(pkgPath, disk, emit) {
+    const stamp = Date.now();
+    const statusFile = path.join(os.tmpdir(), `xiaoguo-pkgwrite-${stamp}.jsonl`);
+    const cancelFile = path.join(os.tmpdir(), `xiaoguo-pkgcancel-${stamp}.flag`);
+    this.cancelFilePath = cancelFile;
+    fs.writeFileSync(statusFile, '', 'utf8');
+
+    const cliPath = getUnpackedScriptPath('apple-pkg-writer.js');
+    const esc = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+    const shellCmd = [
+      'ELECTRON_RUN_AS_NODE=1',
+      esc(process.execPath),
+      esc(cliPath),
+      esc(pkgPath),
+      esc(disk.diskId),
+      esc(statusFile),
+      esc(cancelFile)
+    ].join(' ');
+
+    const appleScript = `do shell script "${shellCmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}" with administrator privileges`;
+
+    emit({
+      stage: 'preparing',
+      percent: 2,
+      message: '请在系统弹窗中输入 Mac 开机密码以授权苹果官方制盘工具写入外置磁盘...'
+    });
+
+    let readOffset = 0;
+    let lastDone = null;
+    let lastError = null;
+
+    const pollStatus = () => {
+      try {
+        if (!fs.existsSync(statusFile)) return;
+        const text = fs.readFileSync(statusFile, 'utf8');
+        if (text.length <= readOffset) return;
+        const delta = text.slice(readOffset);
+        readOffset = text.length;
+        for (const line of delta.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const msg = JSON.parse(trimmed);
+            if (msg.stage === 'done') lastDone = msg;
+            else if (msg.stage === 'error') lastError = msg.message;
+            emit(msg);
+          } catch (_) {
+            // ignore
+          }
+        }
+      } catch (_) {
+        // ignore
+      }
+    };
+
+    const startMs = Date.now();
+    const pollTimer = setInterval(pollStatus, 400);
+
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn('osascript', ['-e', appleScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stderr = '';
+        child.stderr.on('data', (d) => {
+          stderr += d.toString('utf8');
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code === 0) resolve();
+          else if (stderr.includes('-128') || stderr.includes('User canceled')) {
+            reject(new Error('你取消了管理员密码授权，已中止制作'));
+          } else {
+            reject(new Error(lastError || stderr.trim() || `苹果官方制盘退出异常（代码 ${code}）`));
+          }
+        });
+      });
+
+      pollStatus();
+      if (lastError) throw new Error(lastError);
+      return {
+        ok: true,
+        writtenBytes: fs.statSync(pkgPath).size,
+        verification: (lastDone && lastDone.verification) || {
+          valid: true,
+          type: 'Apple Official',
+          detail: '已通过苹果官方 createinstallmedia 完成启动盘制作'
+        },
         elapsedMs: Date.now() - startMs
       };
     } finally {

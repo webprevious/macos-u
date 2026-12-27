@@ -162,6 +162,7 @@
             <span id="dlSizeText">已下载：-- / --</span>
             <span id="dlEtaText">剩余时间：--</span>
           </div>
+          <div class="mirror-live-bar" id="dlMirrorText">线路：自动测速择优</div>
           <div class="progress-actions" id="dlActions">
             <button class="btn btn-secondary" id="btnPauseResumeDl" style="display:none;">⏸ 暂停（支持断点续传）</button>
             <button class="btn btn-ghost" id="btnCopyDlUrl" style="display:none;">复制镜像链接</button>
@@ -198,6 +199,22 @@
           <div class="error-actions">
             <button class="btn btn-primary" id="btnRetryJob">重试（已下载部分自动断点续传）</button>
             <button class="btn btn-secondary" id="btnBackAfterError">返回修改设置</button>
+          </div>
+        </div>
+
+        <!-- Download-Only Success Card -->
+        <div class="success-card" id="downloadOnlySuccessCard" style="display:none;">
+          <div class="success-head">
+            <div class="success-icon">✅</div>
+            <div>
+              <h2>macOS 系统镜像下载完成！</h2>
+              <p id="dlOnlySuccessPath">文件已保存至本地，未对任何 U 盘或移动硬盘进行写入。</p>
+            </div>
+          </div>
+          <div class="success-actions" style="justify-content:flex-start; flex-wrap:wrap; gap:10px;">
+            <button class="btn btn-primary btn-lg" id="btnDlOnlyOpenFile">📂 打开文件所在位置</button>
+            <button class="btn btn-secondary btn-lg" id="btnDlOnlyGoFlash">🔌 现在去插 U 盘制作启动盘 →</button>
+            <button class="btn btn-ghost btn-lg" id="btnDlOnlyBackStep1">返回下载其他版本</button>
           </div>
         </div>
 
@@ -248,12 +265,18 @@
             <span class="free-space-tag" id="freeSpaceText"></span>
             <button class="link-btn" id="btnChangeDir">更换存放盘</button>
             <button class="link-btn" id="btnOpenDownloadDir">打开文件夹</button>
+            <button class="link-btn" id="btnMirrorSpeedTest">📶 线路测速/切换</button>
           </div>
         </div>
-        <button class="btn btn-primary btn-lg btn-next-highlight" id="btnToStep2" disabled>
-          <span>下一步：选择 U 盘 / 移动硬盘 →</span>
-          <span class="btn-next-sub" id="btnToStep2Sub">请先选择一个系统</span>
-        </button>
+        <div class="footer-btn-group">
+          <button class="btn btn-secondary btn-lg btn-dl-only" id="btnDownloadOnly" disabled>
+            ⬇ 仅下载系统包
+          </button>
+          <button class="btn btn-primary btn-lg btn-next-highlight" id="btnToStep2" disabled>
+            <span>下一步：选择 U 盘 / 移动硬盘 →</span>
+            <span class="btn-next-sub" id="btnToStep2Sub">请先选择一个系统</span>
+          </button>
+        </div>
       </div>
 
       <!-- Step 2 Footer -->
@@ -324,12 +347,27 @@
         </div>
 
         <div class="form-group">
-          <label>高速下载加速档位（遇到镜像站限速时建议选 8 线程）</label>
+          <label>高速下载加速档位（已内置 64MB 磁盘缓存与防卡死自动重连优化）</label>
           <select id="setConnections">
             <option value="4">稳健模式（4 线程，最不容易触发限流）</option>
             <option value="8">高速推荐（8 线程，速度与稳定性平衡）</option>
             <option value="16">极速模式（16 线程，宽带较好时可用）</option>
           </select>
+        </div>
+
+        <div class="form-group">
+          <label class="inline-check">
+            <input type="checkbox" id="setAutoSpeedTest" checked />
+            <span>开始下载前自动对所有可用线路测速，自动选最快线路（断线自动切备用源）</span>
+          </label>
+        </div>
+
+        <div class="form-group" id="appleOfficialSettingsRow" style="display:none;">
+          <label>🍎 苹果官方高速 CDN 目录（Mac 端 11 及以上系统直连 swcdn.apple.com）</label>
+          <div class="input-row">
+            <button class="btn btn-secondary" id="btnRefreshAppleOfficial">立即同步最新苹果官方源</button>
+          </div>
+          <small class="muted" id="appleOfficialHint">在 Mac 电脑上制作 macOS 11～27 时会自动优先尝试苹果官方高速 CDN。</small>
         </div>
 
         <div class="form-group">
@@ -343,6 +381,29 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" id="btnSaveSettings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MIRROR BENCHMARK / SWITCH MODAL ==================== -->
+  <div class="modal-backdrop" id="mirrorModal" style="display:none;">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h3 id="mirrorModalTitle">📶 下载线路测速与切换</h3>
+        <button class="icon-close" id="btnCloseMirror">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tip-box">
+          <span class="tip-icon">⚡</span>
+          <div class="tip-body">
+            默认开启<strong>自动测速择优</strong>：下载前会自动检测各线路实时速度并选最快的一条；如果遇到单条线路限速或波动，你也可以在这里手动测速并指定线路。
+          </div>
+        </div>
+        <div class="mirror-list" id="mirrorList"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnRunMirrorBench">⚡ 重新测速</button>
+        <button class="btn btn-primary" id="btnOkMirror">确定使用</button>
       </div>
     </div>
   </div>

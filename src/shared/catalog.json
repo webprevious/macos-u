@@ -1,10 +1,10 @@
 {
-  "catalogVersion": "2026.12.25",
+  "catalogVersion": "2026.12.27",
   "remoteCatalogUrl": "",
   "notices": [
     "建议 macOS 10.13.6 起步才支持新版微信等常用软件",
     "系统版本越高对老款 Mac 硬件要求越高，建议按下方“按电脑年份推荐”选择最流畅的版本",
-    "写入过程会彻底清空目标 U 盘或移动硬盘里的所有数据，请务必提前备份重要文件"
+    "支持多线路自动测速择优与断线自动切换；在 Mac 上制作 11 及以上系统还可自动走苹果官方高速 CDN"
   ],
   "yearRanges": [
     { "id": "pre2009", "label": "2009 年及以前（老款 Mac）", "recommendedIds": ["10.8.5", "10.7.5"] },
@@ -17,6 +17,7 @@
   "versions": [
     {
       "id": "10.7.5",
+      "majorVersion": "10.7",
       "shortName": "OS X 10.7.5 Lion",
       "displayName": "macOS 10.7.5（Lion）",
       "yearHint": "2009 年以前的电脑",
@@ -30,10 +31,31 @@
       "imageKind": "installesd",
       "fileName": "Mac.OS.X.10.7.5.InstallESD.55.dmg",
       "url": "http://d1.801000.xyz/macos/10.7.x/Mac.OS.X.10.7.5.InstallESD.55.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.7.x/Mac.OS.X.10.7.5.InstallESD.55.dmg",
+          "fileName": "Mac.OS.X.10.7.5.InstallESD.55.dmg",
+          "sizeBytes": 4719445248,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Lion%2010.7.dmg",
+          "fileName": "Archive.Lion.10.7.dmg",
+          "sizeBytes": 5873368268,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "适合 2009 年前老款 Intel Mac，不支持新版微信。"
     },
     {
       "id": "10.8.5",
+      "majorVersion": "10.8",
       "shortName": "OS X 10.8.5 Mountain Lion",
       "displayName": "macOS 10.8.5（Mountain Lion）",
       "yearHint": "2009 年以前的电脑",
@@ -47,10 +69,31 @@
       "imageKind": "installesd",
       "fileName": "Mac.OS.X.10.8.5.InstallESD.Y1.dmg",
       "url": "http://d1.801000.xyz/macos/10.8.x/Mac.OS.X.10.8.5.InstallESD.Y1.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.8.x/Mac.OS.X.10.8.5.InstallESD.Y1.dmg",
+          "fileName": "Mac.OS.X.10.8.5.InstallESD.Y1.dmg",
+          "sizeBytes": 4451702165,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Mountain%20Lion%2010.8.dmg",
+          "fileName": "Archive.Mountain.Lion.10.8.dmg",
+          "sizeBytes": 5443871047,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "适合 2009 年前老款 Mac，不支持新版微信。"
     },
     {
       "id": "10.9.5",
+      "majorVersion": "10.9",
       "shortName": "OS X 10.9.5 Mavericks",
       "displayName": "macOS 10.9.5（Mavericks）",
       "yearHint": "2009 年以前的电脑",
@@ -64,10 +107,22 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.OS.X.Mavericks.10.9.5.v9.dmg",
       "url": "http://d1.801000.xyz/macos/10.9.x/USB.Flash.Install.OS.X.Mavericks.10.9.5.v9.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.9.x/USB.Flash.Install.OS.X.Mavericks.10.9.5.v9.dmg",
+          "fileName": "USB.Flash.Install.OS.X.Mavericks.10.9.5.v9.dmg",
+          "sizeBytes": 5364146582,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "老机轻快版，不支持新版微信。"
     },
     {
       "id": "10.10.5",
+      "majorVersion": "10.10",
       "shortName": "OS X 10.10.5 Yosemite",
       "displayName": "macOS 10.10.5（Yosemite）",
       "yearHint": "2009 ～ 2012 年的电脑",
@@ -81,10 +136,31 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.OS.X.Yosemite.10.10.5.p5.dmg",
       "url": "http://d1.801000.xyz/macos/10.10.x/USB.Flash.Install.OS.X.Yosemite.10.10.5.p5.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.10.x/USB.Flash.Install.OS.X.Yosemite.10.10.5.p5.dmg",
+          "fileName": "USB.Flash.Install.OS.X.Yosemite.10.10.5.p5.dmg",
+          "sizeBytes": 5740744704,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Yosemite%2010.10.dmg",
+          "fileName": "Archive.Yosemite.10.10.dmg",
+          "sizeBytes": 7129645711,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "扁平化经典系统，不支持新版微信。"
     },
     {
       "id": "10.11.6",
+      "majorVersion": "10.11",
       "shortName": "OS X 10.11.6 El Capitan",
       "displayName": "macOS 10.11.6（El Capitan）",
       "yearHint": "2009 ～ 2014 年的电脑",
@@ -98,10 +174,31 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.OS.X.El.Capitan.10.11.6.w9.dmg",
       "url": "http://d1.801000.xyz/macos/10.11.x/USB.Flash.Install.OS.X.El.Capitan.10.11.6.w9.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.11.x/USB.Flash.Install.OS.X.El.Capitan.10.11.6.w9.dmg",
+          "fileName": "USB.Flash.Install.OS.X.El.Capitan.10.11.6.w9.dmg",
+          "sizeBytes": 6235652096,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/El%20Capitan%2010.11.dmg",
+          "fileName": "Archive.El.Capitan.10.11.dmg",
+          "sizeBytes": 7666516541,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "老款 MacBook 经典稳定版，不支持新版微信。"
     },
     {
       "id": "10.12.6",
+      "majorVersion": "10.12",
       "shortName": "macOS 10.12.6 Sierra",
       "displayName": "macOS 10.12.6（Sierra）",
       "yearHint": "2010 ～ 2014 年的电脑",
@@ -115,10 +212,31 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Sierra.10.12.6.F6.dmg",
       "url": "http://d1.801000.xyz/macos/10.12.x/USB.Flash.Install.macOS.Sierra.10.12.6.F6.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.12.x/USB.Flash.Install.macOS.Sierra.10.12.6.F6.dmg",
+          "fileName": "USB.Flash.Install.macOS.Sierra.10.12.6.F6.dmg",
+          "sizeBytes": 5046586573,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Sierra%2010.12.dmg",
+          "fileName": "Archive.Sierra.10.12.dmg",
+          "sizeBytes": 6603512217,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "适合 2010～2014 年电脑，不支持新版微信。"
     },
     {
       "id": "10.13.6",
+      "majorVersion": "10.13",
       "shortName": "macOS 10.13.6 High Sierra",
       "displayName": "macOS 10.13.6（High Sierra）",
       "yearHint": "2010 ～ 2017 年的电脑",
@@ -132,10 +250,31 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.High.Sierra.10.13.6.02.T1.dmg",
       "url": "http://d1.801000.xyz/macos/10.13.x/USB.Flash.Install.macOS.High.Sierra.10.13.6.02.T1.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.13.x/USB.Flash.Install.macOS.High.Sierra.10.13.6.02.T1.dmg",
+          "fileName": "USB.Flash.Install.macOS.High.Sierra.10.13.6.02.T1.dmg",
+          "sizeBytes": 5256744244,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/High%20Sierra%2010.13.dmg",
+          "fileName": "Archive.High.Sierra.10.13.dmg",
+          "sizeBytes": 5497558138,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "支持微信的最低推荐版本！老款电脑兼顾流畅与日常软件的首选。"
     },
     {
       "id": "10.14.6",
+      "majorVersion": "10.14",
       "shortName": "macOS 10.14.6 Mojave",
       "displayName": "macOS 10.14.6（Mojave）",
       "yearHint": "2012 ～ 2018 年的电脑",
@@ -149,10 +288,31 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Mojave.10.14.6.06.H2.dmg",
       "url": "http://d1.801000.xyz/macos/10.14.x/USB.Flash.Install.macOS.Mojave.10.14.6.06.H2.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.14.x/USB.Flash.Install.macOS.Mojave.10.14.6.06.H2.dmg",
+          "fileName": "USB.Flash.Install.macOS.Mojave.10.14.6.06.H2.dmg",
+          "sizeBytes": 6066642944,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Mojave%2010.14.dmg",
+          "fileName": "Archive.Mojave.10.14.dmg",
+          "sizeBytes": 6302864506,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "支持微信与深色模式，最后一个支持 32 位老软件的经典版本。"
     },
     {
       "id": "10.15.7",
+      "majorVersion": "10.15",
       "shortName": "macOS 10.15.7 Catalina",
       "displayName": "macOS 10.15.7（Catalina）",
       "yearHint": "2012 ～ 2020 年的电脑",
@@ -166,10 +326,32 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Catalina.10.15.7.02.19H2.S3.dmg",
       "url": "http://d1.801000.xyz/macos/10.15.x/USB.Flash.Install.macOS.Catalina.10.15.7.02.19H2.S3.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/10.15.x/USB.Flash.Install.macOS.Catalina.10.15.7.02.19H2.S3.dmg",
+          "fileName": "USB.Flash.Install.macOS.Catalina.10.15.7.02.19H2.S3.dmg",
+          "sizeBytes": 8278550118,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Catalina%2010.15.dmg",
+          "fileName": "Archive.Catalina.10.15.dmg",
+          "sizeBytes": 8504035246,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "2012～2017 年 Intel Mac 养老神版，需 16GB 及以上 U 盘。"
     },
     {
       "id": "11.7.2",
+      "majorVersion": "11",
+      "supportsAppleOfficial": true,
       "shortName": "macOS 11 Big Sur",
       "displayName": "macOS 11.7.2（Big Sur）",
       "yearHint": "2014 ～ 2020 年的电脑",
@@ -183,10 +365,32 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Big.Sur.11.7.2.20G1020.dmg",
       "url": "http://d1.801000.xyz/macos/11.x/USB.Flash.Install.macOS.Big.Sur.11.7.2.20G1020.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/11.x/USB.Flash.Install.macOS.Big.Sur.11.7.2.20G1020.dmg",
+          "fileName": "USB.Flash.Install.macOS.Big.Sur.11.7.2.20G1020.dmg",
+          "sizeBytes": 13078177382,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Big%20Sur%2011.dmg",
+          "fileName": "Archive.Big.Sur.11.dmg",
+          "sizeBytes": 13550621491,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "现代圆角界面，兼容 Intel 与首代 M1，需 16GB 及以上 U 盘。"
     },
     {
       "id": "12.6.2",
+      "majorVersion": "12",
+      "supportsAppleOfficial": true,
       "shortName": "macOS 12 Monterey",
       "displayName": "macOS 12.6.2（Monterey）",
       "yearHint": "2015 ～ 2021 年的电脑",
@@ -200,10 +404,32 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Monterey.12.6.2.21G320.dmg",
       "url": "http://d1.801000.xyz/macos/12.x/USB.Flash.Install.macOS.Monterey.12.6.2.21G320.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/12.x/USB.Flash.Install.macOS.Monterey.12.6.2.21G320.dmg",
+          "fileName": "USB.Flash.Install.macOS.Monterey.12.6.2.21G320.dmg",
+          "sizeBytes": 13131864474,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Monterey%2012.dmg",
+          "fileName": "Archive.Monterey.12.dmg",
+          "sizeBytes": 14602888806,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "非常稳定省电的均衡版本，适合 2015～2021 年 Mac，需 16GB 及以上 U 盘。"
     },
     {
       "id": "13.6",
+      "majorVersion": "13",
+      "supportsAppleOfficial": true,
       "shortName": "macOS 13 Ventura",
       "displayName": "macOS 13.6（Ventura）",
       "yearHint": "2017 ～ 2022 年的电脑",
@@ -217,10 +443,32 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Ventura.13.6.R6.dmg",
       "url": "http://d1.801000.xyz/macos/13.x/USB.Flash.Install.macOS.Ventura.13.6.R6.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/13.x/USB.Flash.Install.macOS.Ventura.13.6.R6.dmg",
+          "fileName": "USB.Flash.Install.macOS.Ventura.13.6.R6.dmg",
+          "sizeBytes": 12702367744,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Ventura%2013.dmg",
+          "fileName": "Archive.Ventura.13.dmg",
+          "sizeBytes": 14194866913,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "软件兼容性极佳，适合 2017～2022 年机型，需 16GB 及以上 U 盘。"
     },
     {
       "id": "14.7",
+      "majorVersion": "14",
+      "supportsAppleOfficial": true,
       "shortName": "macOS 14 Sonoma",
       "displayName": "macOS 14.7（Sonoma）",
       "yearHint": "2018 ～ 2023 年的电脑",
@@ -234,10 +482,32 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Sonoma.14.7.R1.dmg",
       "url": "http://d1.801000.xyz/macos/14.x/USB.Flash.Install.macOS.Sonoma.14.7.R1.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/14.x/USB.Flash.Install.macOS.Sonoma.14.7.R1.dmg",
+          "fileName": "USB.Flash.Install.macOS.Sonoma.14.7.R1.dmg",
+          "sizeBytes": 14506254336,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org）",
+          "url": "https://archive.org/download/macOS-X-images/Sonoma%2014.dmg",
+          "fileName": "Archive.Sonoma.14.dmg",
+          "sizeBytes": 15096810045,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "桌面小组件与动态壁纸，建议 32GB 及以上 U 盘。"
     },
     {
       "id": "15.6",
+      "majorVersion": "15",
+      "supportsAppleOfficial": true,
       "shortName": "macOS 15 Sequoia",
       "displayName": "macOS 15.6（Sequoia）",
       "yearHint": "2019 ～ 2024 年的电脑",
@@ -251,10 +521,23 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Flash.Install.macOS.Sequoia.15.6.K1.dmg",
       "url": "http://d1.801000.xyz/macos/15.x/USB.Flash.Install.macOS.Sequoia.15.6.K1.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/15.x/USB.Flash.Install.macOS.Sequoia.15.6.K1.dmg",
+          "fileName": "USB.Flash.Install.macOS.Sequoia.15.6.K1.dmg",
+          "sizeBytes": 16569602319,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "较新机型首选，解压后约 18.8GB，请准备 32GB 及以上 U 盘或移动硬盘。"
     },
     {
       "id": "26.6.2",
+      "majorVersion": "26",
+      "supportsAppleOfficial": true,
       "shortName": "macOS 26 Tahoe",
       "displayName": "macOS 26.6.2（Tahoe）",
       "yearHint": "2020 ～ 2025 年的电脑",
@@ -268,10 +551,32 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Install.macOS.Tahoe.26.6.2.N1.dmg",
       "url": "http://d1.801000.xyz/macos/26.x/USB.Install.macOS.Tahoe.26.6.2.N1.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/26.x/USB.Install.macOS.Tahoe.26.6.2.N1.dmg",
+          "fileName": "USB.Install.macOS.Tahoe.26.6.2.N1.dmg",
+          "sizeBytes": 19435000000,
+          "kind": "usb-dmg",
+          "platform": "all"
+        },
+        {
+          "id": "archive-org",
+          "label": "国际备用线路（Archive.org ISO）",
+          "url": "https://archive.org/download/macos_iso/Install_macOS_Tahoe_26.7.3.iso",
+          "fileName": "Archive.Tahoe.26.7.3.iso",
+          "sizeBytes": 22720377651,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "适合 2020～2025 年新款 Mac，解压后约 21.7GB，需 32GB 及以上 U 盘或移动硬盘。"
     },
     {
       "id": "27.3.1",
+      "majorVersion": "27",
+      "supportsAppleOfficial": true,
       "shortName": "macOS 27 Golden Gate",
       "displayName": "macOS 27.3.1（Golden Gate）",
       "yearHint": "2021 年及以后的电脑",
@@ -285,6 +590,17 @@
       "imageKind": "usb-dmg",
       "fileName": "USB.Install.macOS.27.3.1.Golden.Gate.dmg",
       "url": "http://d1.801000.xyz/macos/27.x/USB.Install.macOS.27.3.1.Golden.Gate.dmg",
+      "mirrors": [
+        {
+          "id": "primary-801000",
+          "label": "主力线路（国内直链）",
+          "url": "http://d1.801000.xyz/macos/27.x/USB.Install.macOS.27.3.1.Golden.Gate.dmg",
+          "fileName": "USB.Install.macOS.27.3.1.Golden.Gate.dmg",
+          "sizeBytes": 18030000000,
+          "kind": "usb-dmg",
+          "platform": "all"
+        }
+      ],
       "notes": "适合 2021 年及以后 M 系列芯片 Mac，需 32GB 及以上 U 盘或移动硬盘。"
     }
   ]

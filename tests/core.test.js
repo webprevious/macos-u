@@ -7,7 +7,8 @@ const http = require('http');
 const zlib = require('zlib');
 
 const { spawn } = require('child_process');
-const { loadBuiltinCatalog, validateCatalog } = require('../src/main/catalog');
+const { loadBuiltinCatalog, validateCatalog, buildMirrorsForVersion } = require('../src/main/catalog');
+const { parseAppleSucatalogProducts, parseVersionFromDistXml } = require('../src/main/apple-catalog');
 const {
   inspectImage,
   streamImageToFd,
@@ -20,7 +21,12 @@ const {
   CHUNK_ADC,
   SECTOR_SIZE
 } = require('../src/main/udif');
-const { parseAria2ProgressLine, HighSpeedDownloader, probeAria2Binary } = require('../src/main/downloader');
+const {
+  parseAria2ProgressLine,
+  HighSpeedDownloader,
+  probeAria2Binary,
+  benchmarkMirrors
+} = require('../src/main/downloader');
 const {
   parseSimplePlistDict,
   listExternalDisks,
@@ -386,6 +392,140 @@ test('Windows Win32 raw writer streams >2 MiB binary payload with deferred 1 MiB
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Multi-mirror benchmark ranks healthy mirror first and downloadWithMirrors fails over cleanly', async () => {
+  const payload = Buffer.alloc(128 * 1024);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 29) & 0xff;
+
+  const badServer = http.createServer((req, res) => {
+    res.writeHead(503);
+    res.end('Service Unavailable');
+  });
+  const goodServer = http.createServer((req, res) => {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Length': payload.length, 'Accept-Ranges': 'bytes' });
+      res.end();
+      return;
+    }
+    const range = req.headers.range;
+    if (range) {
+      const m = /bytes=(\d+)-(\d+)/.exec(range);
+      const start = parseInt(m[1], 10);
+      const end = Math.min(payload.length - 1, parseInt(m[2], 10));
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+        'Content-Length': end - start + 1,
+        'Accept-Ranges': 'bytes'
+      });
+      res.end(payload.subarray(start, end + 1));
+    } else {
+      res.writeHead(200, { 'Content-Length': payload.length });
+      res.end(payload);
+    }
+  });
+
+  await Promise.all([
+    new Promise((r) => badServer.listen(0, '127.0.0.1', r)),
+    new Promise((r) => goodServer.listen(0, '127.0.0.1', r))
+  ]);
+
+  const badPort = badServer.address().port;
+  const goodPort = goodServer.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-mirror-'));
+
+  try {
+    const mirrors = [
+      {
+        id: 'bad-primary',
+        label: '故障主线路',
+        url: `http://127.0.0.1:${badPort}/bad.dmg`,
+        fileName: 'bad.dmg',
+        sizeBytes: payload.length,
+        platform: 'all'
+      },
+      {
+        id: 'good-backup',
+        label: '健康备用线路',
+        url: `http://127.0.0.1:${goodPort}/good.dmg`,
+        fileName: 'good.dmg',
+        sizeBytes: payload.length,
+        platform: 'all'
+      }
+    ];
+
+    const ranked = await benchmarkMirrors(mirrors, { timeoutMs: 3000 });
+    assert.equal(ranked[0].id, 'good-backup');
+    assert.equal(ranked[0].ok, true);
+    assert.ok(ranked[0].speedBytesPerSec > 0);
+    assert.equal(ranked[1].id, 'bad-primary');
+    assert.equal(ranked[1].ok, false);
+
+    // Also verify runtime failover when autoSpeedTest is false (forces bad-primary first, then fails over to good-backup)
+    const dl = new HighSpeedDownloader();
+    const events = [];
+    const res = await dl.downloadWithMirrors({
+      mirrors,
+      autoSpeedTest: false,
+      saveDir: tmpDir,
+      connections: 2,
+      onMirrorEvent: (e) => events.push(e.type)
+    });
+    assert.equal(res.status, 'completed');
+    assert.equal(res.mirror.id, 'good-backup');
+    assert.equal(fs.readFileSync(res.filePath).equals(payload), true);
+    assert.ok(events.includes('failover'));
+  } finally {
+    badServer.close();
+    goodServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Apple sucatalog & dist parsers extract InstallAssistant.pkg and expose it only on macOS', () => {
+  const sampleCatalog = `
+    <plist><dict><key>Products</key><dict>
+      <key>082-12345</key><dict>
+        <key>PostDate</key><date>2026-10-01T17:00:00Z</date>
+        <key>Packages</key><array><dict>
+          <key>Size</key><integer>15123456789</integer>
+          <key>URL</key><string>https://swcdn.apple.com/content/downloads/12/34/082-12345/InstallAssistant.pkg</string>
+        </dict></array>
+        <key>Distributions</key><dict>
+          <key>English</key><string>https://swdist.apple.com/content/downloads/12/34/082-12345/082-12345.English.dist</string>
+        </dict>
+      </dict>
+    </dict></dict></plist>`;
+
+  const prods = parseAppleSucatalogProducts(sampleCatalog);
+  assert.equal(prods.length, 1);
+  assert.equal(prods[0].pkgSize, 15123456789);
+  assert.match(prods[0].pkgUrl, /InstallAssistant\.pkg$/);
+  assert.match(prods[0].distUrl, /\.dist$/);
+
+  const sampleDist = `<auxinfo><dict><key>VERSION</key><string>15.6.1</string><key>BUILD</key><string>24G90</string></dict></auxinfo>`;
+  const meta = parseVersionFromDistXml(sampleDist);
+  assert.equal(meta.version, '15.6.1');
+  assert.equal(meta.build, '24G90');
+
+  const catalog = loadBuiltinCatalog();
+  const v15 = catalog.versions.find((v) => v.id === '15.6');
+  const appleMap = {
+    '15': {
+      major: '15',
+      version: '15.6.1',
+      build: '24G90',
+      url: prods[0].pkgUrl,
+      sizeBytes: prods[0].pkgSize,
+      fileName: 'AppleOfficial-macOS-15.6.1-InstallAssistant.pkg'
+    }
+  };
+  const macMirrors = buildMirrorsForVersion(v15, appleMap, 'darwin');
+  assert.equal(macMirrors[0].id, 'apple-official-cdn');
+  assert.equal(macMirrors[0].kind, 'apple-pkg');
+
+  const winMirrors = buildMirrorsForVersion(v15, appleMap, 'win32');
+  assert.equal(winMirrors.some((m) => m.kind === 'apple-pkg'), false);
 });
 
 test('Windows disk detector excludes C: system drive and preferred data drive picks D/E/F/G', async () => {
