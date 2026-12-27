@@ -2,6 +2,22 @@ name: Build Windows & macOS Installers
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: 'macOS 构建机池（拥堵时可切换其他池子）'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+          - macos-latest
+      release_tag:
+        description: '可选：手动触发时要上传/补传到哪个 Release 标签（如 v1.2.2）'
+        required: false
+        default: ''
+        type: string
   push:
     tags:
       - 'v*'
@@ -10,7 +26,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-build
+  group: release-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -60,7 +76,7 @@ jobs:
 
   build-macos:
     name: Build macOS (arm64 + x64 .dmg)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: false
     steps:
@@ -90,10 +106,10 @@ jobs:
   publish-release:
     name: Publish GitHub Release Assets
     needs: [build-windows, build-macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all built installers
+      - name: Download all available built installers
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -103,16 +119,18 @@ jobs:
       - name: Create or update GitHub Release with individual installers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ github.ref_name }}
+          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
         run: |
-          cat << 'EOF' > release-notes.md
-          ## 小果Mac启动盘 ${{ github.ref_name }}（纯小白一键制作工具）
+          cat << EOF > release-notes.md
+          ## 小果Mac启动盘 ${TAG_NAME}（纯小白一键制作工具）
 
           ### 请按你的电脑系统直接点击下方对应安装包下载（无需解压）：
 
-          - **Windows 7 / 8 / 10 / 11 电脑**：下载 `XiaoGuo-MacUSB-*-Win7-11-Setup.exe`（安装后叫「小果Mac启动盘」，默认优先装到 D/E/F/G 盘）
-          - **苹果电脑 M1 / M2 / M3 / M4 芯片（2020年底及以后新款 Mac）**：下载 `XiaoGuo-MacUSB-*-macOS-arm64.dmg`
-          - **苹果电脑 Intel 芯片（2020年及以前老款 Mac，支持 macOS 10.13 及以上）**：下载 `XiaoGuo-MacUSB-*-macOS-x64.dmg`
+          - **Windows 7 / 8 / 10 / 11 电脑**：下载 \`XiaoGuo-MacUSB-*-Win7-11-Setup.exe\`（安装后叫「小果Mac启动盘」，默认优先装到 D/E/F/G 盘）
+          - **苹果电脑 M1 / M2 / M3 / M4 芯片（2020年底及以后新款 Mac）**：下载 \`XiaoGuo-MacUSB-*-macOS-arm64.dmg\`
+          - **苹果电脑 Intel 芯片（2020年及以前老款 Mac，支持 macOS 10.13 及以上）**：下载 \`XiaoGuo-MacUSB-*-macOS-x64.dmg\`
+
+          > 本版本已支持软件启动后后台静默自动下载新版本并显示升级按钮、仅下载系统包模式、多线路测速择优与双端内核直写。
           EOF
           if gh release view "$TAG_NAME" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" release-assets/* --repo "${{ github.repository }}" --clobber
