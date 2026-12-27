@@ -33,6 +33,7 @@ const {
   pickPreferredWindowsDataDrive
 } = require('../src/main/disks');
 const { SafeRawDeviceWritable } = require('../src/main/udif-writer-cli');
+const { compareVersions, selectReleaseAsset } = require('../src/main/updater');
 
 /**
  * Helper to build a valid synthetic Apple UDIF (.dmg) file containing:
@@ -526,6 +527,21 @@ test('Apple sucatalog & dist parsers extract InstallAssistant.pkg and expose it 
 
   const winMirrors = buildMirrorsForVersion(v15, appleMap, 'win32');
   assert.equal(winMirrors.some((m) => m.kind === 'apple-pkg'), false);
+});
+
+test('Silent auto-updater compares semver and selects exact OS/arch installer asset', () => {
+  assert.equal(compareVersions('v1.2.1', '1.2.0') > 0, true);
+  assert.equal(compareVersions('1.2.0', 'v1.2.0'), 0);
+  assert.equal(compareVersions('1.1.9', '1.2.0') < 0, true);
+
+  const assets = [
+    { name: 'XiaoGuo-MacUSB-1.2.1-Win7-11-Setup.exe', browser_download_url: 'https://example/win.exe' },
+    { name: 'XiaoGuo-MacUSB-1.2.1-macOS-arm64.dmg', browser_download_url: 'https://example/arm64.dmg' },
+    { name: 'XiaoGuo-MacUSB-1.2.1-macOS-x64.dmg', browser_download_url: 'https://example/x64.dmg' }
+  ];
+  assert.equal(selectReleaseAsset(assets, 'win32', 'x64').name, 'XiaoGuo-MacUSB-1.2.1-Win7-11-Setup.exe');
+  assert.equal(selectReleaseAsset(assets, 'darwin', 'arm64').name, 'XiaoGuo-MacUSB-1.2.1-macOS-arm64.dmg');
+  assert.equal(selectReleaseAsset(assets, 'darwin', 'x64').name, 'XiaoGuo-MacUSB-1.2.1-macOS-x64.dmg');
 });
 
 test('Windows disk detector excludes C: system drive and preferred data drive picks D/E/F/G', async () => {

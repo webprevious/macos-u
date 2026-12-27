@@ -14,9 +14,11 @@ const {
 const { HighSpeedDownloader, benchmarkMirrors } = require('./downloader');
 const { inspectImage } = require('./udif');
 const { DiskWriter } = require('./writer');
+const { SilentAutoUpdater } = require('./updater');
 
 let mainWindow = null;
 let cachedDefaultDownloadDir = null;
+let autoUpdater = null;
 const downloader = new HighSpeedDownloader();
 const diskWriter = new DiskWriter();
 
@@ -123,6 +125,42 @@ function registerIpc() {
       freeBytes,
       engineInfo: downloader.getEngineInfo()
     };
+  });
+
+  ipcMain.handle('update:state', async () => {
+    return autoUpdater ? autoUpdater.getState() : { status: 'idle', currentVersion: app.getVersion() };
+  });
+
+  ipcMain.handle('update:check', async () => {
+    if (!autoUpdater) return { status: 'idle', currentVersion: app.getVersion() };
+    return autoUpdater.checkAndSilentDownload({ manual: true });
+  });
+
+  ipcMain.handle('update:install', async () => {
+    if (!autoUpdater) throw new Error('更新模块未就绪');
+    const st = autoUpdater.getState();
+    if (st.status !== 'ready' || !st.filePath || !fs.existsSync(st.filePath)) {
+      throw new Error('新版本安装包尚未下载完成');
+    }
+    const openErr = await shell.openPath(st.filePath);
+    if (openErr) {
+      throw new Error(`启动新版本安装包失败：${openErr}`);
+    }
+    // On Windows, exit the running app immediately so the NSIS installer can overwrite cleanly
+    if (process.platform === 'win32') {
+      setTimeout(() => {
+        app.quit();
+      }, 600);
+    }
+    return { ok: true, platform: process.platform, filePath: st.filePath };
+  });
+
+  ipcMain.handle('shell:openExternal', async (_, url) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url);
+      return true;
+    }
+    return false;
   });
 
   ipcMain.handle('catalog:get', async () => {
@@ -285,8 +323,21 @@ function registerIpc() {
 }
 
 app.whenReady().then(() => {
+  autoUpdater = new SilentAutoUpdater({
+    currentVersion: app.getVersion(),
+    userDataDir: app.getPath('userData'),
+    onStateChange: (st) => sendToRenderer('update:state', st)
+  });
+
   registerIpc();
   createWindow();
+
+  // Silently check & download latest GitHub Release in background 3 seconds after launch
+  setTimeout(() => {
+    if (autoUpdater) {
+      autoUpdater.checkAndSilentDownload({ manual: false }).catch(() => {});
+    }
+  }, 3000);
 
   // On macOS, silently refresh live Apple Official CDN InstallAssistant.pkg catalog in background
   if (process.platform === 'darwin') {
@@ -315,6 +366,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   downloader.pause();
+  if (autoUpdater) autoUpdater.stop();
   if (process.platform !== 'darwin') {
     app.quit();
   }

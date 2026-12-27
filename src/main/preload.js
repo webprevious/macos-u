@@ -2,6 +2,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('macUsbApi', {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  getUpdateState: () => ipcRenderer.invoke('update:state'),
+  checkUpdateNow: () => ipcRenderer.invoke('update:check'),
+  installDownloadedUpdate: () => ipcRenderer.invoke('update:install'),
+  openExternalUrl: (url) => ipcRenderer.invoke('shell:openExternal', url),
   getCatalog: () => ipcRenderer.invoke('catalog:get'),
   refreshRemoteCatalog: (url) => ipcRenderer.invoke('catalog:refresh', url),
   refreshAppleOfficial: () => ipcRenderer.invoke('catalog:refreshApple'),
@@ -36,6 +40,11 @@ contextBridge.exposeInMainWorld('macUsbApi', {
     const handler = (_, data) => cb(data);
     ipcRenderer.on('catalog:updated', handler);
     return () => ipcRenderer.removeListener('catalog:updated', handler);
+  },
+  onUpdateState: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('update:state', handler);
+    return () => ipcRenderer.removeListener('update:state', handler);
   },
   onWriteProgress: (cb) => {
     const handler = (_, data) => cb(data);

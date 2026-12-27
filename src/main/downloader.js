@@ -239,10 +239,24 @@ async function benchmarkMirrors(mirrors, options = {}) {
   const results = await Promise.all(list.map((m) => probeMirrorSpeed(m, options)));
   results.sort((a, b) => {
     if (a.ok !== b.ok) return a.ok ? -1 : 1;
-    // Slight bonus for Apple Official CDN on macOS when speeds are comparable
-    const scoreA = a.speedBytesPerSec * (a.kind === 'apple-pkg' ? 1.15 : 1);
-    const scoreB = b.speedBytesPerSec * (b.kind === 'apple-pkg' ? 1.15 : 1);
-    if (scoreB !== scoreA) return scoreB - scoreA;
+    // Priority tiers: Apple Official CDN (macOS) > Domestic Primary > International Backup (Archive.org)
+    // Only let an international backup beat a healthy domestic primary if it is genuinely fast (> 2 MB/s and >= 3x faster).
+    const tierOf = (m) => {
+      if (m.kind === 'apple-pkg' || m.id === 'apple-official-cdn') return 3;
+      if (m.id === 'archive-org' || /archive\.org/i.test(m.url)) return 1;
+      return 2;
+    };
+    const tierA = tierOf(a);
+    const tierB = tierOf(b);
+    if (tierA !== tierB) {
+      const high = tierA > tierB ? a : b;
+      const low = tierA > tierB ? b : a;
+      const lowClearlyFaster = low.speedBytesPerSec >= 2 * 1024 * 1024 && low.speedBytesPerSec >= high.speedBytesPerSec * 3;
+      if (!lowClearlyFaster) {
+        return tierB - tierA;
+      }
+    }
+    if (b.speedBytesPerSec !== a.speedBytesPerSec) return b.speedBytesPerSec - a.speedBytesPerSec;
     return (a.latencyMs || 99999) - (b.latencyMs || 99999);
   });
   return results;
@@ -505,11 +519,10 @@ class HighSpeedDownloader extends EventEmitter {
         '--stream-piece-selector=geom',
         '--disk-cache=64M',
         '--file-allocation=none',
-        '--lowest-speed-limit=25K',
-        '--max-tries=8',
+        '--max-tries=5',
         '--retry-wait=2',
-        '--timeout=15',
-        '--connect-timeout=10',
+        '--timeout=25',
+        '--connect-timeout=15',
         '--disable-ipv6=true',
         '--async-dns=false',
         '--enable-http-keep-alive=true',

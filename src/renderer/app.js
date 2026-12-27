@@ -17,6 +17,7 @@ const state = {
   currentImagePath: null,
   selectedMirrorId: 'auto', // 'auto' or specific mirror.id
   mirrorBenchCache: {}, // versionId -> benchmark results
+  updateState: null,
   countdownTimer: null,
   countdownLeft: 0
 };
@@ -728,6 +729,51 @@ async function refreshAppInfoAndCatalog() {
   renderYearChips();
   renderVersionGrid();
   updateStep1Button();
+
+  try {
+    const up = await api.getUpdateState();
+    applyUpdateState(up);
+  } catch (_) {
+    // ignore
+  }
+}
+
+function applyUpdateState(up) {
+  if (!up) return;
+  state.updateState = up;
+  const topBtn = $('btnUpgradeReady');
+  const setBtn = $('btnSettingsInstallUpdate');
+  const hint = $('appUpdateStatusHint');
+
+  if (up.status === 'ready') {
+    if (topBtn) {
+      topBtn.style.display = 'inline-flex';
+      topBtn.textContent = `🚀 升级到 v${up.latestVersion}`;
+    }
+    if (setBtn) {
+      setBtn.style.display = 'inline-flex';
+      setBtn.textContent = `🚀 立即升级 v${up.latestVersion}`;
+    }
+    if (hint) {
+      hint.textContent = `✅ 新版本 v${up.latestVersion} 已在后台下载完成（${fmtBytes(up.sizeBytes)}），随时可点击升级！`;
+    }
+  } else {
+    if (topBtn) topBtn.style.display = 'none';
+    if (setBtn) setBtn.style.display = 'none';
+    if (hint) {
+      if (up.status === 'downloading') {
+        hint.textContent = `⏳ 正在后台静默下载新版本 v${up.latestVersion}（${up.percent || 0}%）...`;
+      } else if (up.status === 'checking') {
+        hint.textContent = '正在检查 GitHub 最新版本...';
+      } else if (up.status === 'up-to-date') {
+        hint.textContent = `✅ 当前已是最新版本 v${up.currentVersion}`;
+      } else if (up.status === 'error') {
+        hint.textContent = up.message || '检查更新失败，稍后重试';
+      } else {
+        hint.textContent = `当前版本 v${up.currentVersion || (state.appInfo && state.appInfo.version) || ''}（启动时会自动后台检查并静默下载新版）`;
+      }
+    }
+  }
 }
 
 function updateDownloadDirDisplay(dir, freeBytes) {
@@ -990,6 +1036,63 @@ function bindEvents() {
     showToast(state.selectedMirrorId === 'auto' ? '已设为自动测速择优' : '已切换指定下载线路');
   };
 
+  // Upgrade modal & manual check
+  const openUpgradeModal = () => {
+    const up = state.updateState;
+    if (!up || up.status !== 'ready') return;
+    $('upgradeModalTitle').textContent = `🚀 新版本 v${up.latestVersion} 已就绪`;
+    const isMac = state.appInfo && state.appInfo.platform === 'darwin';
+    $('upgradeModalSummary').textContent = isMac
+      ? `安装包 ${up.assetName}（${fmtBytes(up.sizeBytes)}）已在后台静默下载完成。点击下方按钮将直接打开 .dmg 安装镜像，将图标拖进「应用程序」替换即可完成升级。`
+      : `安装包 ${up.assetName}（${fmtBytes(up.sizeBytes)}）已在后台静默下载完成。点击下方按钮将自动启动新版安装向导并关闭当前软件，一路下一步即可覆盖升级。`;
+    $('upgradeModalNotes').textContent = up.releaseNotes || `已准备好升级至 v${up.latestVersion}。`;
+    $('btnConfirmInstallUpdate').textContent = isMac ? '🚀 立即打开新版安装包' : '🚀 立即安装并重启升级';
+    $('btnOpenReleasePage').style.display = up.releaseUrl ? 'inline-block' : 'none';
+    $('upgradeModal').style.display = 'flex';
+  };
+
+  $('btnUpgradeReady').onclick = openUpgradeModal;
+  $('btnSettingsInstallUpdate').onclick = () => {
+    $('settingsModal').style.display = 'none';
+    openUpgradeModal();
+  };
+  $('btnCloseUpgrade').onclick = () => ($('upgradeModal').style.display = 'none');
+  $('btnLaterUpgrade').onclick = () => ($('upgradeModal').style.display = 'none');
+  $('btnOpenReleasePage').onclick = () => {
+    if (state.updateState && state.updateState.releaseUrl) {
+      api.openExternalUrl(state.updateState.releaseUrl);
+    }
+  };
+  $('btnConfirmInstallUpdate').onclick = async () => {
+    if (state.jobRunning) {
+      showToast('当前正在下载或写入启动盘，请等任务结束后再点击升级');
+      return;
+    }
+    try {
+      $('btnConfirmInstallUpdate').disabled = true;
+      $('btnConfirmInstallUpdate').textContent = '正在启动新版安装包...';
+      await api.installDownloadedUpdate();
+      $('upgradeModal').style.display = 'none';
+    } catch (err) {
+      showToast(`启动更新失败：${err.message || err}`);
+      $('btnConfirmInstallUpdate').disabled = false;
+    }
+  };
+  $('btnCheckAppUpdate').onclick = async () => {
+    $('btnCheckAppUpdate').disabled = true;
+    try {
+      const up = await api.checkUpdateNow();
+      applyUpdateState(up);
+      if (up && up.status === 'ready') {
+        showToast(`新版本 v${up.latestVersion} 已下载就绪，可立即升级！`);
+      } else if (up && up.status === 'up-to-date') {
+        showToast(`当前已是最新版本 v${up.currentVersion}`);
+      }
+    } finally {
+      $('btnCheckAppUpdate').disabled = false;
+    }
+  };
+
   // Settings modal
   $('btnSettings').onclick = () => {
     $('setDownloadDir').value = state.appInfo.settings.downloadDir || '';
@@ -1000,6 +1103,7 @@ function bindEvents() {
     $('setRemoteCatalogUrl').value = state.appInfo.settings.remoteCatalogUrl || '';
     $('appleOfficialSettingsRow').style.display = state.appInfo.platform === 'darwin' ? 'flex' : 'none';
     $('catalogStatusHint').textContent = `当前清单版本：${state.catalog.catalogVersion || '内置'}（共 ${state.catalog.versions.length} 个系统）`;
+    applyUpdateState(state.updateState || { status: 'idle', currentVersion: state.appInfo.version });
     $('settingsModal').style.display = 'flex';
   };
   $('btnCloseSettings').onclick = () => ($('settingsModal').style.display = 'none');
@@ -1076,6 +1180,10 @@ function bindEvents() {
     }
     renderVersionGrid();
     updateStep1Button();
+  });
+
+  api.onUpdateState((up) => {
+    applyUpdateState(up);
   });
 
   api.onWriteProgress((p) => {

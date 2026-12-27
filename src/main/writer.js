@@ -5,19 +5,34 @@ const { execFile, spawn } = require('child_process');
 const { assertSafeTargetDisk, checkIsAdmin } = require('./disks');
 const { inspectImage, streamImageToFd, streamImageToWritable, verifyBootSignature } = require('./udif');
 
+function decodeWinCliBuffer(buf) {
+  if (!buf) return '';
+  if (typeof buf === 'string') return buf;
+  if (process.platform === 'win32') {
+    try {
+      return new TextDecoder('gb18030').decode(buf);
+    } catch (_) {
+      // fallback to utf8
+    }
+  }
+  return buf.toString('utf8');
+}
+
 function execFileAsync(file, args, options = {}) {
   return new Promise((resolve, reject) => {
     execFile(
       file,
       args,
-      { windowsHide: true, maxBuffer: 5 * 1024 * 1024, timeout: 60000, ...options },
+      { windowsHide: true, encoding: 'buffer', maxBuffer: 5 * 1024 * 1024, timeout: 60000, ...options },
       (err, stdout, stderr) => {
+        const outText = decodeWinCliBuffer(stdout);
+        const errText = decodeWinCliBuffer(stderr);
         if (err) {
-          err.stdout = stdout;
-          err.stderr = stderr;
+          err.stdout = outText;
+          err.stderr = errText;
           reject(err);
         } else {
-          resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+          resolve({ stdout: outText, stderr: errText });
         }
       }
     );
@@ -134,12 +149,16 @@ class DiskWriter {
       message: `正在清空 ${disk.kindLabel}「${disk.model}」(磁盘 ${disk.index}) 原有分区并解除占用...`
     });
 
-    // Clean existing partitions & clear readonly using Windows built-in diskpart (works on Win7/8/10/11!)
+    // Best-effort pre-clean via Windows built-in diskpart (works on Win7/8/10/11).
+    // Note: `attributes disk clear readonly` does NOT accept `noerr` on Windows diskpart!
+    // Even if diskpart fails (e.g. Explorer briefly holds a volume handle), we still proceed
+    // into win-raw-writer.ps1 which performs kernel-level FSCTL_LOCK_VOLUME + FSCTL_DISMOUNT_VOLUME
+    // + IOCTL_DISK_DELETE_DRIVE_LAYOUT directly.
     const scriptPath = path.join(os.tmpdir(), `xiaoguo-clean-${Date.now()}.txt`);
     const scriptContent = [
       `select disk ${disk.index}`,
       'online disk noerr',
-      'attributes disk clear readonly noerr',
+      'attributes disk clear readonly',
       'clean',
       'exit'
     ].join('\r\n');
@@ -147,11 +166,8 @@ class DiskWriter {
     fs.writeFileSync(scriptPath, scriptContent, 'ascii');
     try {
       await execFileAsync('diskpart.exe', ['/s', scriptPath]);
-    } catch (err) {
-      const detail = (err.stdout || err.stderr || err.message || '').trim();
-      throw new Error(
-        `清空目标${disk.kindLabel}失败（可能有文件/窗口正在占用该盘，请关闭文件夹或杀毒软件后重试）。详情：${detail.slice(0, 200)}`
-      );
+    } catch (_) {
+      // Non-fatal: win-raw-writer.ps1 will lock/dismount volumes and delete drive layout via kernel IOCTL
     } finally {
       try {
         fs.unlinkSync(scriptPath);
@@ -160,8 +176,8 @@ class DiskWriter {
       }
     }
 
-    // Give Windows storage stack time to release volume handles
-    await sleep(1500);
+    // Give Windows storage stack a brief moment to settle
+    await sleep(1000);
 
     if (this.aborted) {
       throw new Error('用户取消了写入');
