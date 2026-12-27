@@ -762,15 +762,15 @@ function applyUpdateState(up) {
     if (setBtn) setBtn.style.display = 'none';
     if (hint) {
       if (up.status === 'downloading') {
-        hint.textContent = `⏳ 正在后台静默下载新版本 v${up.latestVersion}（${up.percent || 0}%）...`;
+        hint.textContent = `⏳ 正在通过 ${up.sourceLabel || 'CNB 高速源'} 后台静默下载 v${up.latestVersion}（${up.percent || 0}%）...`;
       } else if (up.status === 'checking') {
-        hint.textContent = '正在检查 GitHub 最新版本...';
+        hint.textContent = '正在从 CNB / GitHub 检查最新版本...';
       } else if (up.status === 'up-to-date') {
         hint.textContent = `✅ 当前已是最新版本 v${up.currentVersion}`;
       } else if (up.status === 'error') {
         hint.textContent = up.message || '检查更新失败，稍后重试';
       } else {
-        hint.textContent = `当前版本 v${up.currentVersion || (state.appInfo && state.appInfo.version) || ''}（启动时会自动后台检查并静默下载新版）`;
+        hint.textContent = `当前版本 v${up.currentVersion || (state.appInfo && state.appInfo.version) || ''}（默认优先 CNB 国内高速源后台静默下载，慢时自动切 GitHub）`;
       }
     }
   }

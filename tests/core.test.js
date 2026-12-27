@@ -33,7 +33,13 @@ const {
   pickPreferredWindowsDataDrive
 } = require('../src/main/disks');
 const { SafeRawDeviceWritable } = require('../src/main/udif-writer-cli');
-const { compareVersions, selectReleaseAsset } = require('../src/main/updater');
+const {
+  compareVersions,
+  selectReleaseAsset,
+  buildExpectedAssetName,
+  buildCnbDownloadUrl,
+  resolveBestUpdateMirrors
+} = require('../src/main/updater');
 
 /**
  * Helper to build a valid synthetic Apple UDIF (.dmg) file containing:
@@ -529,19 +535,62 @@ test('Apple sucatalog & dist parsers extract InstallAssistant.pkg and expose it 
   assert.equal(winMirrors.some((m) => m.kind === 'apple-pkg'), false);
 });
 
-test('Silent auto-updater compares semver and selects exact OS/arch installer asset', () => {
-  assert.equal(compareVersions('v1.2.1', '1.2.0') > 0, true);
-  assert.equal(compareVersions('1.2.0', 'v1.2.0'), 0);
-  assert.equal(compareVersions('1.1.9', '1.2.0') < 0, true);
+test('Silent auto-updater prefers CNB when fast and switches to GitHub when CNB is slow or down', async () => {
+  assert.equal(compareVersions('v1.2.3', '1.2.2') > 0, true);
+  assert.equal(compareVersions('1.2.2', 'v1.2.2'), 0);
+  assert.equal(compareVersions('1.1.9', '1.2.2') < 0, true);
+
+  assert.equal(buildExpectedAssetName('v1.2.3', 'win32', 'x64'), 'XiaoGuo-MacUSB-1.2.3-Win7-11-Setup.exe');
+  assert.equal(buildExpectedAssetName('1.2.3', 'darwin', 'arm64'), 'XiaoGuo-MacUSB-1.2.3-macOS-arm64.dmg');
+  assert.equal(buildExpectedAssetName('1.2.3', 'darwin', 'x64'), 'XiaoGuo-MacUSB-1.2.3-macOS-x64.dmg');
+  assert.equal(
+    buildCnbDownloadUrl('v1.2.3', 'XiaoGuo-MacUSB-1.2.3-Win7-11-Setup.exe'),
+    'https://cnb.cool/xiaoguo2015/macos-usb-download/-/releases/download/v1.2.3/XiaoGuo-MacUSB-1.2.3-Win7-11-Setup.exe'
+  );
+
+  const cnb = { id: 'cnb-primary', label: 'CNB 国内高速源', url: 'https://cnb.cool/a.exe', fileName: 'a.exe' };
+  const gh = { id: 'github-fallback', label: 'GitHub 官方备用源', url: 'https://github.com/a.exe', fileName: 'a.exe' };
+
+  // Case 1: CNB is fast (>= 200 KB/s) -> picks CNB directly without probing GitHub
+  let probedIds = [];
+  const fastCnb = await resolveBestUpdateMirrors(cnb, gh, {
+    probeFn: async (m) => {
+      probedIds.push(m.id);
+      return { ok: true, speedBytesPerSec: 2 * 1024 * 1024, sizeBytes: 67000000 };
+    }
+  });
+  assert.equal(fastCnb.chosenSource, 'cnb');
+  assert.equal(fastCnb.ordered[0].id, 'cnb-primary');
+  assert.deepEqual(probedIds, ['cnb-primary']);
+
+  // Case 2: CNB is slow (50 KB/s) and GitHub is faster (800 KB/s) -> switches to GitHub!
+  const slowCnb = await resolveBestUpdateMirrors(cnb, gh, {
+    probeFn: async (m) =>
+      m.id === 'cnb-primary'
+        ? { ok: true, speedBytesPerSec: 50 * 1024, sizeBytes: 67000000 }
+        : { ok: true, speedBytesPerSec: 800 * 1024, sizeBytes: 67000000 }
+  });
+  assert.equal(slowCnb.chosenSource, 'github');
+  assert.equal(slowCnb.ordered[0].id, 'github-fallback');
+
+  // Case 3: CNB fails -> switches to GitHub!
+  const deadCnb = await resolveBestUpdateMirrors(cnb, gh, {
+    probeFn: async (m) =>
+      m.id === 'cnb-primary'
+        ? { ok: false, speedBytesPerSec: 0, error: 'timeout' }
+        : { ok: true, speedBytesPerSec: 500 * 1024, sizeBytes: 67000000 }
+  });
+  assert.equal(deadCnb.chosenSource, 'github');
+  assert.equal(deadCnb.ordered[0].id, 'github-fallback');
 
   const assets = [
-    { name: 'XiaoGuo-MacUSB-1.2.1-Win7-11-Setup.exe', browser_download_url: 'https://example/win.exe' },
-    { name: 'XiaoGuo-MacUSB-1.2.1-macOS-arm64.dmg', browser_download_url: 'https://example/arm64.dmg' },
-    { name: 'XiaoGuo-MacUSB-1.2.1-macOS-x64.dmg', browser_download_url: 'https://example/x64.dmg' }
+    { name: 'XiaoGuo-MacUSB-1.2.3-Win7-11-Setup.exe', browser_download_url: 'https://example/win.exe' },
+    { name: 'XiaoGuo-MacUSB-1.2.3-macOS-arm64.dmg', browser_download_url: 'https://example/arm64.dmg' },
+    { name: 'XiaoGuo-MacUSB-1.2.3-macOS-x64.dmg', browser_download_url: 'https://example/x64.dmg' }
   ];
-  assert.equal(selectReleaseAsset(assets, 'win32', 'x64').name, 'XiaoGuo-MacUSB-1.2.1-Win7-11-Setup.exe');
-  assert.equal(selectReleaseAsset(assets, 'darwin', 'arm64').name, 'XiaoGuo-MacUSB-1.2.1-macOS-arm64.dmg');
-  assert.equal(selectReleaseAsset(assets, 'darwin', 'x64').name, 'XiaoGuo-MacUSB-1.2.1-macOS-x64.dmg');
+  assert.equal(selectReleaseAsset(assets, 'win32', 'x64').name, 'XiaoGuo-MacUSB-1.2.3-Win7-11-Setup.exe');
+  assert.equal(selectReleaseAsset(assets, 'darwin', 'arm64').name, 'XiaoGuo-MacUSB-1.2.3-macOS-arm64.dmg');
+  assert.equal(selectReleaseAsset(assets, 'darwin', 'x64').name, 'XiaoGuo-MacUSB-1.2.3-macOS-x64.dmg');
 });
 
 test('Windows disk detector excludes C: system drive and preferred data drive picks D/E/F/G', async () => {
