@@ -109,6 +109,7 @@ jobs:
     if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Download all available built installers
         uses: actions/download-artifact@v4
         with:
@@ -138,3 +139,20 @@ jobs:
           else
             gh release create "$TAG_NAME" release-assets/* --repo "${{ github.repository }}" --title "小果Mac启动盘 $TAG_NAME" --notes-file release-notes.md
           fi
+      - name: Sync installers to CNB Release & update download page
+        env:
+          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          ASSETS_DIR: release-assets
+          NOTES_FILE: release-notes.md
+          CNB_REPO: ${{ secrets.CNB_REPO }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          DEPLOY_REMOTE_INDEX: ${{ secrets.DEPLOY_REMOTE_INDEX }}
+          DEPLOY_VERIFY_URL: ${{ secrets.DEPLOY_VERIFY_URL }}
+        run: |
+          if [ -n "$DEPLOY_HOST" ] && [ -n "$DEPLOY_PASSWORD" ]; then
+            python3 -m pip install --quiet paramiko
+          fi
+          python3 -u scripts/ci_sync_cnb_and_deploy.py
