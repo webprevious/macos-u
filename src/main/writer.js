@@ -215,7 +215,9 @@ class DiskWriter {
         '-MaxDiskBytes',
         String(disk.sizeBytes),
         '-DriveLetters',
-        driveLettersCsv
+        driveLettersCsv,
+        '-DeviceKind',
+        disk.kind || 'usb-flash'
       ],
       {
         windowsHide: true,
@@ -240,6 +242,7 @@ class DiskWriter {
           const written = Number(parts[1]) || 0;
           const total = Number(parts[2]) || imgInfo.uncompressedBytes;
           const speed = Number(parts[3]) || 0;
+          const gearLabel = parts[4] || '';
           const pct = total > 0 ? Math.min(98, Math.max(2, Number(((written / total) * 100).toFixed(1)))) : 2;
           const eta = speed > 0 ? Math.round(Math.max(total - written, 0) / speed) : 0;
           emit({
@@ -249,7 +252,8 @@ class DiskWriter {
             totalBytes: total,
             speedBytesPerSec: speed,
             etaSeconds: eta,
-            message: `正在高速写入「${disk.model}」，请切勿拔出设备...`
+            gearLabel,
+            message: `正在高速写入「${disk.model}」${gearLabel ? `（${gearLabel}）` : ''}，请切勿拔出设备...`
           });
         } else if (trimmed.startsWith('DONE|')) {
           const parts = trimmed.split('|');
@@ -365,7 +369,8 @@ class DiskWriter {
       esc(disk.diskId),
       esc(statusFile),
       esc(cancelFile),
-      esc(String(disk.sizeBytes))
+      esc(String(disk.sizeBytes)),
+      esc(disk.kind || 'usb-flash')
     ].join(' ');
 
     const appleScript = `do shell script "${shellCmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}" with administrator privileges`;

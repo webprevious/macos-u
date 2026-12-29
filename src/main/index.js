@@ -46,7 +46,8 @@ async function loadSettings() {
     connections: 512,
     autoSpeedTest: true,
     preferredMirrorId: 'auto',
-    remoteCatalogUrl: ''
+    remoteCatalogUrl: '',
+    enableLocalImage: false
   };
   try {
     const p = getSettingsPath();
@@ -158,6 +159,11 @@ function registerIpc() {
       }, 600);
     }
     return { ok: true, platform: process.platform, filePath: st.filePath };
+  });
+
+  ipcMain.handle('app:quit', async () => {
+    app.quit();
+    return true;
   });
 
   ipcMain.handle('shell:openExternal', async (_, url) => {
@@ -300,6 +306,9 @@ function registerIpc() {
   });
 
   ipcMain.handle('download:start', async (_, opts) => {
+    if (autoUpdater && autoUpdater.isLocked()) {
+      throw new Error('检测到软件需要更新到最新版本，请先完成升级后再使用');
+    }
     const settings = await loadSettings();
     const saveDir = opts.saveDir || settings.downloadDir;
     const freeBytes = await getFreeDiskSpace(saveDir);
@@ -348,6 +357,9 @@ function registerIpc() {
   });
 
   ipcMain.handle('write:start', async (_, opts) => {
+    if (autoUpdater && autoUpdater.isLocked()) {
+      throw new Error('检测到软件需要更新到最新版本，请先完成升级后再使用');
+    }
     return diskWriter.writeImage({
       imagePath: opts.imagePath,
       targetDeviceId: opts.targetDeviceId,
@@ -372,12 +384,10 @@ app.whenReady().then(() => {
   registerIpc();
   createWindow();
 
-  // Silently check & download latest GitHub Release in background 3 seconds after launch
-  setTimeout(() => {
-    if (autoUpdater) {
-      autoUpdater.checkAndSilentDownload({ manual: false }).catch(() => {});
-    }
-  }, 3000);
+  // Immediately check for latest version on every startup (mandatory update gate)
+  if (autoUpdater) {
+    autoUpdater.checkAndSilentDownload({ manual: false }).catch(() => {});
+  }
 
   // On macOS, silently refresh live Apple Official CDN InstallAssistant.pkg catalog in background
   if (process.platform === 'darwin') {

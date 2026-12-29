@@ -709,7 +709,7 @@ async function refreshAppInfoAndCatalog() {
     const ab = $('adminBadge');
     ab.style.display = 'inline-block';
     if (state.appInfo.isAdmin) {
-      ab.textContent = '🛡️ 管理员权限就绪';
+      ab.textContent = '🛡️ 管理员';
       ab.className = 'status-pill';
       $('adminWarningBanner').style.display = 'none';
     } else {
@@ -728,6 +728,7 @@ async function refreshAppInfoAndCatalog() {
 
   renderYearChips();
   renderVersionGrid();
+  applyLocalImageFeatureToggle(Boolean(state.appInfo.settings && state.appInfo.settings.enableLocalImage));
   updateStep1Button();
 
   try {
@@ -738,6 +739,27 @@ async function refreshAppInfoAndCatalog() {
   }
 }
 
+function applyLocalImageFeatureToggle(enabled) {
+  const show = Boolean(enabled);
+  const topBtn = $('btnTopImportLocal');
+  const switchRow = $('modeSwitchRow');
+  if (topBtn) topBtn.style.display = show ? 'inline-flex' : 'none';
+  if (switchRow) switchRow.style.display = show ? 'flex' : 'none';
+
+  // If disabled while user was on local image tab, return cleanly to online mode
+  if (!show && state.sourceMode === 'local') {
+    state.sourceMode = 'online';
+    state.localImage = null;
+    $('modeOnlineBtn').classList.add('active');
+    $('modeLocalBtn').classList.remove('active');
+    $('onlineCatalogView').style.display = 'block';
+    $('localImageView').style.display = 'none';
+    const box = $('localSelectedBox');
+    if (box) box.style.display = 'none';
+    updateStep1Button();
+  }
+}
+
 function applyUpdateState(up) {
   if (!up) return;
   state.updateState = up;
@@ -745,34 +767,155 @@ function applyUpdateState(up) {
   const setBtn = $('btnSettingsInstallUpdate');
   const hint = $('appUpdateStatusHint');
 
+  const curVer = up.currentVersion || (state.appInfo && state.appInfo.version) || '';
+  const latestVer = up.latestVersion || curVer;
+  const isMac = state.appInfo && state.appInfo.platform === 'darwin';
+
   if (up.status === 'ready') {
     if (topBtn) {
       topBtn.style.display = 'inline-flex';
-      topBtn.textContent = `🚀 升级到 v${up.latestVersion}`;
+      topBtn.textContent = `🚀 升级到 v${latestVer}`;
     }
     if (setBtn) {
       setBtn.style.display = 'inline-flex';
-      setBtn.textContent = `🚀 立即升级 v${up.latestVersion}`;
+      setBtn.textContent = `🚀 立即升级 v${latestVer}`;
     }
     if (hint) {
-      hint.textContent = `✅ 新版本 v${up.latestVersion} 已在后台下载完成（${fmtBytes(up.sizeBytes)}），随时可点击升级！`;
+      hint.textContent = `✅ 新版本 v${latestVer} 已下载完成（${fmtBytes(up.sizeBytes)}），请立即安装升级！`;
     }
   } else {
     if (topBtn) topBtn.style.display = 'none';
     if (setBtn) setBtn.style.display = 'none';
     if (hint) {
       if (up.status === 'downloading') {
-        hint.textContent = `⏳ 正在通过 ${up.sourceLabel || 'CNB 高速源'} 后台静默下载 v${up.latestVersion}（${up.percent || 0}%）...`;
+        hint.textContent = `⏳ 正在通过 ${up.sourceLabel || 'CNB 高速源'} 下载新版本 v${latestVer}（${up.percent || 0}%）...`;
       } else if (up.status === 'checking') {
-        hint.textContent = '正在从 CNB / GitHub 检查最新版本...';
+        hint.textContent = '正在从 CNB 国内源 / GitHub 检测最新版本...';
       } else if (up.status === 'up-to-date') {
-        hint.textContent = `✅ 当前已是最新版本 v${up.currentVersion}`;
+        hint.textContent = `✅ 当前已是最新版本 v${curVer}`;
       } else if (up.status === 'error') {
-        hint.textContent = up.message || '检查更新失败，稍后重试';
+        hint.textContent = up.message || '检查更新失败，请重试';
       } else {
-        hint.textContent = `当前版本 v${up.currentVersion || (state.appInfo && state.appInfo.version) || ''}（默认优先 CNB 国内高速源后台静默下载，慢时自动切 GitHub）`;
+        hint.textContent = `当前版本 v${curVer}（每次启动自动检测最新版本）`;
       }
     }
+  }
+
+  // ==================== Mandatory Startup Update Lock Gate ====================
+  const overlay = $('mandatoryUpdateOverlay');
+  if (!overlay) return;
+
+  if (up.status === 'up-to-date') {
+    overlay.style.display = 'none';
+    return;
+  }
+
+  overlay.style.display = 'flex';
+  const iconEl = $('mandUpdateIcon');
+  const titleEl = $('mandUpdateTitle');
+  const curEl = $('mandCurrentVer');
+  const arrowEl = $('mandVerArrow');
+  const latestEl = $('mandLatestVer');
+  const descEl = $('mandUpdateDesc');
+  const checkingBar = $('mandCheckingBar');
+  const progressBox = $('mandProgressBox');
+  const errorBox = $('mandErrorBox');
+  const errorText = $('mandErrorText');
+  const notesEl = $('mandReleaseNotes');
+  const actionsRow = $('mandActionsRow');
+  const btnInstall = $('btnMandInstall');
+  const btnRetry = $('btnMandRetry');
+  const btnOpenFolder = $('btnMandOpenFolder');
+  const btnManual = $('btnMandManualDownload');
+  const btnQuit = $('btnMandQuit');
+
+  curEl.textContent = curVer ? `当前 v${curVer}` : '检测当前版本';
+  const showNewVer = Boolean(up.updateRequired && latestVer && latestVer !== curVer);
+  arrowEl.style.display = showNewVer ? 'inline' : 'none';
+  latestEl.style.display = showNewVer ? 'inline-block' : 'none';
+  if (showNewVer) latestEl.textContent = `最新 v${latestVer}`;
+
+  // Reset sections
+  checkingBar.style.display = 'none';
+  progressBox.style.display = 'none';
+  errorBox.style.display = 'none';
+  notesEl.style.display = 'none';
+  actionsRow.style.display = 'none';
+  btnInstall.style.display = 'none';
+  btnRetry.style.display = 'none';
+  btnOpenFolder.style.display = 'none';
+  btnManual.style.display = 'none';
+  btnQuit.style.display = 'none';
+
+  if (up.releaseNotes && up.updateRequired) {
+    notesEl.textContent = up.releaseNotes;
+    notesEl.style.display = 'block';
+  }
+
+  if (up.status === 'checking' || up.status === 'idle') {
+    iconEl.textContent = '🔍';
+    titleEl.textContent = '正在检测软件最新版本...';
+    descEl.textContent = '每次启动都会自动核验最新版本（优先 CNB 国内高速源），请稍候 1～2 秒...';
+    checkingBar.style.display = 'block';
+  } else if (up.status === 'downloading') {
+    iconEl.textContent = '⚡';
+    titleEl.textContent = `发现新版本 v${latestVer}，需更新后才能使用`;
+    descEl.textContent = '已自动为您启动高速更新下载，下载完成后点击一键安装即可继续使用：';
+    progressBox.style.display = 'block';
+    const pct = Math.min(100, Math.max(0, Number(up.percent) || 0));
+    $('mandProgressBar').style.width = `${pct}%`;
+    $('mandPercentText').textContent = `${pct}%`;
+    $('mandSpeedText').textContent = `速度：${fmtSpeed(up.speedBytesPerSec)}`;
+    $('mandSizeText').textContent =
+      up.totalBytes > 0
+        ? `已下载：${fmtBytes(up.downloadedBytes)} / ${fmtBytes(up.totalBytes)}`
+        : up.downloadedBytes > 0
+          ? `已下载：${fmtBytes(up.downloadedBytes)}`
+          : '正在连接高速更新源...';
+    $('mandEtaText').textContent = `剩余时间：${fmtEta(up.etaSeconds)}`;
+    $('mandSourceText').textContent = `⚡ 当前更新源：${up.sourceLabel || 'CNB 国内高速源（自动择优）'}`;
+
+    actionsRow.style.display = 'flex';
+    if (up.releaseUrl) btnManual.style.display = 'inline-flex';
+    btnQuit.style.display = 'inline-flex';
+  } else if (up.status === 'ready') {
+    iconEl.textContent = '🚀';
+    titleEl.textContent = `新版本 v${latestVer} 已下载完成！`;
+    descEl.textContent = isMac
+      ? `安装包 ${up.assetName}（${fmtBytes(up.sizeBytes)}）已就绪。点击下方按钮将打开新版 .dmg，请将「小果Mac启动盘」拖入「应用程序」替换旧版后重新打开即可使用。`
+      : `安装包 ${up.assetName}（${fmtBytes(up.sizeBytes)}）已就绪。点击下方按钮将自动启动安装向导并退出当前旧版，一路点“下一步”覆盖安装即可继续使用！`;
+    progressBox.style.display = 'block';
+    $('mandProgressBar').style.width = '100%';
+    $('mandPercentText').textContent = '100%';
+    $('mandSpeedText').textContent = '下载完成';
+    $('mandSizeText').textContent = `安装包大小：${fmtBytes(up.sizeBytes)}`;
+    $('mandEtaText').textContent = '就绪';
+    $('mandSourceText').textContent = `✅ 已通过 ${up.sourceLabel || 'CNB 国内高速源'} 下载校验完成`;
+
+    actionsRow.style.display = 'flex';
+    btnInstall.style.display = 'inline-flex';
+    btnInstall.disabled = false;
+    btnInstall.textContent = isMac ? `🚀 打开 v${latestVer} 安装镜像` : `🚀 立即安装 v${latestVer} 并重启`;
+    if (up.filePath) btnOpenFolder.style.display = 'inline-flex';
+    if (up.releaseUrl) btnManual.style.display = 'inline-flex';
+    btnQuit.style.display = 'inline-flex';
+  } else if (up.status === 'error') {
+    iconEl.textContent = '⚠️';
+    titleEl.textContent = up.updateRequired
+      ? `新版本 v${latestVer} 更新下载失败`
+      : '无法检测软件最新版本';
+    descEl.textContent = up.updateRequired
+      ? '必须更新到最新版本后才能使用。请检查网络后点击重试（已下载部分支持断点续传），或用浏览器手动下载覆盖安装：'
+      : '每次打开软件需先联网检测最新版本，请检查网络连接或防火墙后重试：';
+    errorBox.style.display = 'block';
+    errorText.textContent = up.message || '连接更新服务器失败，请稍后重试';
+
+    actionsRow.style.display = 'flex';
+    btnRetry.style.display = 'inline-flex';
+    btnRetry.disabled = false;
+    btnRetry.textContent = up.updateRequired ? '🔄 重新高速下载更新' : '🔄 重新检测版本';
+    if (up.releaseUrl) btnManual.style.display = 'inline-flex';
+    btnQuit.style.display = 'inline-flex';
   }
 }
 
@@ -864,6 +1007,7 @@ function bindEvents() {
     e.stopPropagation();
     if (dropZone) dropZone.classList.remove('dragover');
     if (state.jobRunning) return;
+    if (!(state.appInfo && state.appInfo.settings && state.appInfo.settings.enableLocalImage)) return;
     const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (!f || !f.path) return;
     try {
@@ -875,7 +1019,15 @@ function bindEvents() {
   };
   document.addEventListener('dragover', (e) => {
     e.preventDefault();
-    if (dropZone && state.sourceMode === 'local') dropZone.classList.add('dragover');
+    if (
+      dropZone &&
+      state.sourceMode === 'local' &&
+      state.appInfo &&
+      state.appInfo.settings &&
+      state.appInfo.settings.enableLocalImage
+    ) {
+      dropZone.classList.add('dragover');
+    }
   });
   document.addEventListener('dragleave', () => {
     if (dropZone) dropZone.classList.remove('dragover');
@@ -1138,7 +1290,7 @@ function bindEvents() {
       const up = await api.checkUpdateNow();
       applyUpdateState(up);
       if (up && up.status === 'ready') {
-        showToast(`新版本 v${up.latestVersion} 已下载就绪，可立即升级！`);
+        showToast(`新版本 v${up.latestVersion} 已下载就绪，请立即升级！`);
       } else if (up && up.status === 'up-to-date') {
         showToast(`当前已是最新版本 v${up.currentVersion}`);
       }
@@ -1146,6 +1298,59 @@ function bindEvents() {
       $('btnCheckAppUpdate').disabled = false;
     }
   };
+
+  // Mandatory Update Gate button handlers
+  $('btnMandInstall').onclick = async () => {
+    const btn = $('btnMandInstall');
+    const isMac = state.appInfo && state.appInfo.platform === 'darwin';
+    try {
+      btn.disabled = true;
+      btn.textContent = isMac ? '正在打开新版 .dmg 镜像...' : '正在启动新版安装程序...';
+      await api.installDownloadedUpdate();
+      if (isMac) {
+        $('mandUpdateDesc').textContent =
+          '✅ 已为您打开新版 .dmg 安装镜像！请将里面的「小果Mac启动盘」拖进「应用程序」文件夹替换旧版，然后点击下方「退出软件」并重新打开新版即可。';
+        btn.disabled = false;
+        btn.textContent = '🔄 再次打开新版 .dmg';
+      }
+    } catch (err) {
+      showToast(`启动安装包失败：${err.message || err}`);
+      btn.disabled = false;
+      btn.textContent = isMac ? '🚀 打开新版安装镜像' : '🚀 立即安装新版本并重启';
+    }
+  };
+  $('btnMandRetry').onclick = async () => {
+    $('btnMandRetry').disabled = true;
+    try {
+      const up = await api.checkUpdateNow();
+      applyUpdateState(up);
+    } finally {
+      $('btnMandRetry').disabled = false;
+    }
+  };
+  $('btnMandOpenFolder').onclick = () => {
+    if (state.updateState && state.updateState.filePath) {
+      api.openFolder(state.updateState.filePath);
+    }
+  };
+  $('btnMandManualDownload').onclick = () => {
+    const url =
+      (state.updateState && state.updateState.releaseUrl) ||
+      'https://cnb.cool/xiaoguo2015/macos-usb-download/-/releases/latest';
+    api.openExternalUrl(url);
+  };
+  $('btnMandQuit').onclick = () => {
+    api.quitApp();
+  };
+
+  // Block ESC / keyboard shortcuts from closing the mandatory update overlay
+  document.addEventListener('keydown', (e) => {
+    const ov = $('mandatoryUpdateOverlay');
+    if (ov && ov.style.display !== 'none' && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
 
   // Settings modal
   $('btnSettings').onclick = () => {
@@ -1155,6 +1360,7 @@ function bindEvents() {
     $('setConnections').value = String(state.appInfo.settings.connections || 512);
     if (!$('setConnections').value) $('setConnections').value = '512';
     $('setAutoSpeedTest').checked = state.appInfo.settings.autoSpeedTest !== false;
+    $('setEnableLocalImage').checked = Boolean(state.appInfo.settings.enableLocalImage);
     $('setRemoteCatalogUrl').value = state.appInfo.settings.remoteCatalogUrl || '';
     $('appleOfficialSettingsRow').style.display = state.appInfo.platform === 'darwin' ? 'flex' : 'none';
     $('catalogStatusHint').textContent = `当前清单版本：${state.catalog.catalogVersion || '内置'}（共 ${state.catalog.versions.length} 个系统）`;
@@ -1165,15 +1371,18 @@ function bindEvents() {
   $('btnSaveSettings').onclick = async () => {
     const connections = Number($('setConnections').value) || 512;
     const autoSpeedTest = $('setAutoSpeedTest').checked;
+    const enableLocalImage = $('setEnableLocalImage').checked;
     const remoteCatalogUrl = $('setRemoteCatalogUrl').value.trim();
     state.appInfo.settings = await api.saveSettings({
       connections,
       connectionsMigratedV124: true,
       autoSpeedTest,
+      enableLocalImage,
       remoteCatalogUrl
     });
+    applyLocalImageFeatureToggle(enableLocalImage);
     $('settingsModal').style.display = 'none';
-    showToast('设置已保存');
+    showToast(enableLocalImage ? '设置已保存（已开启本地镜像导入功能）' : '设置已保存');
   };
   $('btnRefreshAppleOfficial').onclick = async () => {
     try {
@@ -1253,7 +1462,7 @@ function bindEvents() {
       $('wrPercentText').textContent = `${pct.toFixed(1)}%`;
     }
     if (p.speedBytesPerSec) {
-      $('wrSpeedText').textContent = `写入速度：${fmtSpeed(p.speedBytesPerSec)}`;
+      $('wrSpeedText').textContent = `写入速度：${fmtSpeed(p.speedBytesPerSec)}${p.gearLabel ? `（${p.gearLabel}）` : ''}`;
     }
     if (p.totalBytes) {
       $('wrSizeText').textContent = `进度：${fmtBytes(p.writtenBytes || 0)} / ${fmtBytes(p.totalBytes)}`;

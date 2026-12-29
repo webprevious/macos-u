@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('macUsbApi', {
   getUpdateState: () => ipcRenderer.invoke('update:state'),
   checkUpdateNow: () => ipcRenderer.invoke('update:check'),
   installDownloadedUpdate: () => ipcRenderer.invoke('update:install'),
+  quitApp: () => ipcRenderer.invoke('app:quit'),
   openExternalUrl: (url) => ipcRenderer.invoke('shell:openExternal', url),
   getCatalog: () => ipcRenderer.invoke('catalog:get'),
   refreshRemoteCatalog: (url) => ipcRenderer.invoke('catalog:refresh', url),

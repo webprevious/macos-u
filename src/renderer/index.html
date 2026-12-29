@@ -35,7 +35,7 @@
 
       <div class="topbar-actions">
         <button class="btn btn-upgrade" id="btnUpgradeReady" style="display:none;">🚀 立即升级</button>
-        <button class="btn btn-local-quick" id="btnTopImportLocal">📂 导入本地镜像</button>
+        <button class="btn btn-local-quick" id="btnTopImportLocal" style="display:none;">📂 导入本地镜像</button>
         <span class="status-pill" id="engineBadge">下载引擎检测中...</span>
         <span class="status-pill" id="adminBadge" style="display:none;"></span>
         <button class="btn btn-ghost" id="btnTutorial">开机装系统教程</button>
@@ -79,7 +79,7 @@
     <main class="content">
       <!-- ==================== STEP 1: CHOOSE SYSTEM ==================== -->
       <section class="step-panel active" id="panelStep1">
-        <div class="mode-switch-row">
+        <div class="mode-switch-row" id="modeSwitchRow" style="display:none;">
           <div class="mode-switch">
             <button class="mode-btn active" id="modeOnlineBtn">☁️ 在线高速下载系统（内置 16 个版本）</button>
             <button class="mode-btn" id="modeLocalBtn">📂 手动选择本地镜像制作 U 盘（支持别处下载的 .dmg / .iso / .img）</button>
@@ -367,6 +367,14 @@
           </label>
         </div>
 
+        <div class="form-group">
+          <label>进阶模式：手动导入本地系统镜像（纯小白默认无需开启）</label>
+          <label class="inline-check">
+            <input type="checkbox" id="setEnableLocalImage" />
+            <span>开启「导入本地镜像」功能（可选择电脑里别处下载好的 .dmg / .iso / .img 直接制作启动盘）</span>
+          </label>
+        </div>
+
         <div class="form-group" id="appleOfficialSettingsRow" style="display:none;">
           <label>🍎 苹果官方高速 CDN 目录（Mac 端 11 及以上系统直连 swcdn.apple.com）</label>
           <div class="input-row">
@@ -376,9 +384,9 @@
         </div>
 
         <div class="form-group">
-          <label>软件版本自动更新（默认优先 CNB 国内高速源后台静默下载，慢时自动切 GitHub）</label>
+          <label>软件版本强制更新（每次启动自动检测，优先 CNB 国内高速源，慢时自动切 GitHub）</label>
           <div class="input-row">
-            <button class="btn btn-secondary" id="btnCheckAppUpdate">🔄 检查软件更新</button>
+            <button class="btn btn-secondary" id="btnCheckAppUpdate">🔄 立即检查更新</button>
             <button class="btn btn-upgrade" id="btnSettingsInstallUpdate" style="display:none;">🚀 立即升级安装</button>
           </div>
           <small class="muted" id="appUpdateStatusHint">当前版本检测中...</small>
@@ -462,6 +470,63 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" id="btnOkTutorial">看懂了，关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MANDATORY UPDATE GATE OVERLAY (UNCLOSABLE) ==================== -->
+  <div class="mandatory-update-backdrop" id="mandatoryUpdateOverlay" style="display:flex;">
+    <div class="mandatory-update-card">
+      <div class="mandatory-update-head">
+        <div class="mandatory-update-icon" id="mandUpdateIcon">🔍</div>
+        <div>
+          <h2 id="mandUpdateTitle">正在检测软件最新版本...</h2>
+          <div class="mandatory-ver-row" id="mandUpdateVerRow">
+            <span class="ver-pill" id="mandCurrentVer">当前版本检测中</span>
+            <span class="mand-arrow" id="mandVerArrow" style="display:none;">→</span>
+            <span class="ver-pill ver-pill-new" id="mandLatestVer" style="display:none;">最新版本</span>
+          </div>
+        </div>
+      </div>
+
+      <p class="mandatory-update-desc" id="mandUpdateDesc">
+        正在连接 CNB 国内高速源与 GitHub 核验版本，请稍候（通常仅需 1～2 秒）...
+      </p>
+
+      <!-- Indeterminate bar while checking -->
+      <div class="mand-checking-bar" id="mandCheckingBar">
+        <div class="mand-checking-bar-inner"></div>
+      </div>
+
+      <!-- Download progress section -->
+      <div class="mand-progress-box" id="mandProgressBox" style="display:none;">
+        <div class="progress-track">
+          <div class="progress-fill" id="mandProgressBar" style="width:0%"></div>
+        </div>
+        <div class="progress-meta" style="margin-top:10px;">
+          <span id="mandPercentText">0%</span>
+          <span id="mandSpeedText">速度：--</span>
+          <span id="mandSizeText">已下载：-- / --</span>
+          <span id="mandEtaText">剩余时间：--</span>
+        </div>
+        <div class="mirror-live-bar" id="mandSourceText" style="margin-top:8px;">⚡ 更新源：CNB 国内高速源</div>
+      </div>
+
+      <!-- Error box -->
+      <div class="banner banner-danger" id="mandErrorBox" style="display:none; margin:0;">
+        <span id="mandErrorText"></span>
+      </div>
+
+      <!-- Release notes -->
+      <div class="upgrade-notes" id="mandReleaseNotes" style="display:none;"></div>
+
+      <!-- Action buttons (NO close/skip button!) -->
+      <div class="mandatory-update-actions" id="mandActionsRow" style="display:none;">
+        <button class="btn btn-upgrade btn-lg" id="btnMandInstall" style="display:none;">🚀 立即安装新版本</button>
+        <button class="btn btn-primary btn-lg" id="btnMandRetry" style="display:none;">🔄 重新检测 / 重试下载</button>
+        <button class="btn btn-secondary" id="btnMandOpenFolder" style="display:none;">📂 打开安装包位置</button>
+        <button class="btn btn-ghost" id="btnMandManualDownload" style="display:none;">🌐 浏览器手动下载</button>
+        <button class="btn btn-ghost" id="btnMandQuit" style="display:none;">退出软件</button>
       </div>
     </div>
   </div>

@@ -1,14 +1,17 @@
 /**
  * Standalone elevated disk-writing worker (used on macOS via osascript admin privilege).
  * Features:
- * - Strict sequential 512 KiB / 4096-byte aligned writes via streamImageToWritable
- * - Deferred first-1 MiB (MBR + Primary GPT) write until the very end
- * - Automatic 5x retry with backoff + 64 KiB sub-chunk step-down for flaky USB hubs/drives
+ * - Adaptive gear shifting:
+ *     * External HDD / PSSD starts at 2 MiB, auto-upshifts to 4 MiB (>= 60 MB/s)
+ *     * Fast USB 3.x flash drives start at 1 MiB, auto-upshift to 2 MiB / 4 MiB
+ *     * Flaky USB drives / hubs persistently downshift (4M -> 2M -> 1M -> 512K -> 256K -> 64K)
+ *       and stay in safe mode so they don't repeatedly stall or disconnect
+ * - Strict 4096-byte aligned writes & deferred first-1 MiB (MBR + Primary GPT) write
  * - Clear Chinese diagnostics for macOS POSIX raw-device errors
  * - Post-write GPT/MBR/APM read-back verification
  *
  * Usage:
- *   ELECTRON_RUN_AS_NODE=1 electron udif-writer-cli.js <imagePath> <diskId> <statusFile> <cancelFile> <maxBytes>
+ *   ELECTRON_RUN_AS_NODE=1 electron udif-writer-cli.js <imagePath> <diskId> <statusFile> <cancelFile> <maxBytes> [deviceKind]
  */
 const fs = require('fs');
 const { Writable } = require('stream');
@@ -17,7 +20,15 @@ const { streamImageToWritable, verifyBootSignature } = require('./udif');
 
 const ALIGN_BYTES = 4096;
 const HEAD_SIZE = 1024 * 1024; // 1 MiB deferred MBR + GPT header
-const RETRY_SUBCHUNK = 64 * 1024; // 64 KiB safe fallback transfer size
+const GEARS = [4 * 1024 * 1024, 2 * 1024 * 1024, 1 * 1024 * 1024, 512 * 1024, 256 * 1024, 64 * 1024];
+
+function gearLabel(blockSize, degraded) {
+  if (degraded && blockSize <= 256 * 1024) return `兼容护盘 ${Math.round(blockSize / 1024)}KB`;
+  if (blockSize >= 4 * 1024 * 1024) return '极速满载 4MB';
+  if (blockSize >= 2 * 1024 * 1024) return '高速大块 2MB';
+  if (blockSize >= 1 * 1024 * 1024) return '标准 1MB';
+  return `稳健 ${Math.round(blockSize / 1024)}KB`;
+}
 
 function writeStatus(statusFile, payload) {
   try {
@@ -53,113 +64,184 @@ function describePosixWriteError(err, offsetBytes) {
 }
 
 function sleepSync(ms) {
-  // Lightweight synchronous backoff inside isolated worker process
   const arr = new Int32Array(new SharedArrayBuffer(4));
   Atomics.wait(arr, 0, 0, ms);
 }
 
-function writeAlignedWithRetry(fd, diskOffset, buf, length) {
-  let blockSize = length;
-  const maxAttempts = 5;
-  let lastErr = null;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      let pos = 0;
-      while (pos < length) {
-        const step = Math.min(blockSize, length - pos);
-        let written = 0;
-        while (written < step) {
-          const n = fs.writeSync(fd, buf, pos + written, step - written, diskOffset + pos + written);
-          if (n <= 0) {
-            const e = new Error('write returned 0 bytes');
-            e.code = 'EIO';
-            throw e;
-          }
-          written += n;
-        }
-        pos += step;
-      }
-      return;
-    } catch (err) {
-      lastErr = err;
-      if (attempt >= maxAttempts) {
-        throw new Error(describePosixWriteError(lastErr, diskOffset));
-      }
-      blockSize = RETRY_SUBCHUNK;
-      sleepSync(400 * attempt);
-    }
-  }
-}
-
 /**
- * Writable stream sink that writes 4096-byte aligned blocks to a raw block device (or test file),
- * deferring the first 1 MiB (MBR + Primary GPT) until finish(), with 64 KiB retry step-down.
+ * Adaptive Writable sink for raw block devices:
+ * - Aggregates/slices writes to the current adaptive gear size (up to 4 MiB for PSSD/fast USB,
+ *   persistently stepping down to 64 KiB on errors or severe stalls for flaky drives)
+ * - Defers first 1 MiB (MBR + Primary GPT) until _final()
  */
 class SafeRawDeviceWritable extends Writable {
-  constructor(outFd, { maxTargetBytes = 0, onWritten } = {}) {
-    super({ highWaterMark: 1024 * 1024 });
+  constructor(outFd, { maxTargetBytes = 0, deviceKind = 'usb-flash', onWritten, writeSyncFn } = {}) {
+    super({ highWaterMark: 4 * 1024 * 1024 });
     this.outFd = outFd;
     this.maxTargetBytes = maxTargetBytes;
     this.onWritten = onWritten;
+    this.writeSyncFn = writeSyncFn || fs.writeSync;
     this.diskOffset = 0;
     this.totalInputBytes = 0;
     this.deferredHead = Buffer.alloc(HEAD_SIZE, 0);
     this.deferredHeadLen = 0;
-    this.zeroBuf = Buffer.alloc(512 * 1024, 0);
+    this.zeroBuf = Buffer.alloc(HEAD_SIZE, 0);
+
+    // Adaptive gear state
+    this.gearIndex = deviceKind === 'usb-hdd' ? 1 : 2; // 2 MiB for HDD/PSSD, 1 MiB for USB flash
+    this.hasDegraded = false;
+    this.pendingBuf = Buffer.allocUnsafe(GEARS[0]);
+    this.pendingLen = 0;
+    this.lastSampleBytes = 0;
+    this.lastSampleTime = Date.now();
+  }
+
+  getGearInfo() {
+    return {
+      blockSize: GEARS[this.gearIndex],
+      degraded: this.hasDegraded,
+      label: gearLabel(GEARS[this.gearIndex], this.hasDegraded)
+    };
+  }
+
+  _downshift(jumpToSafe = false) {
+    this.hasDegraded = true;
+    if (jumpToSafe) {
+      this.gearIndex = GEARS.length - 1;
+    } else if (this.gearIndex < GEARS.length - 1) {
+      this.gearIndex += 1;
+    }
+  }
+
+  _writeAlignedWithRetry(diskOffset, buf, length) {
+    const maxAttempts = 5;
+    let lastErr = null;
+    let attemptBlockSize = Math.min(GEARS[this.gearIndex], length);
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        let pos = 0;
+        while (pos < length) {
+          const step = Math.min(attemptBlockSize, length - pos);
+          const t0 = Date.now();
+          let written = 0;
+          while (written < step) {
+            const n = this.writeSyncFn(this.outFd, buf, pos + written, step - written, diskOffset + pos + written);
+            if (n <= 0) {
+              const e = new Error('write returned 0 bytes');
+              e.code = 'EIO';
+              throw e;
+            }
+            written += n;
+          }
+          if (Date.now() - t0 > 6000 && this.gearIndex < GEARS.length - 1) {
+            this._downshift(false);
+            attemptBlockSize = Math.min(attemptBlockSize, GEARS[this.gearIndex]);
+          }
+          pos += step;
+          if (this.hasDegraded && GEARS[this.gearIndex] <= 64 * 1024 && pos < length) {
+            sleepSync(2);
+          }
+        }
+        return;
+      } catch (err) {
+        lastErr = err;
+        this._downshift(attempt >= 2);
+        attemptBlockSize = GEARS[this.gearIndex];
+        if (attempt >= maxAttempts) {
+          throw new Error(describePosixWriteError(lastErr, diskOffset));
+        }
+        sleepSync(400 * attempt);
+      }
+    }
+  }
+
+  _flushPending(isFinal = false) {
+    if (this.pendingLen === 0) return;
+    let writeLen = this.pendingLen;
+    if (writeLen % ALIGN_BYTES !== 0) {
+      if (!isFinal) {
+        // Keep remainder until we have a sector-aligned block
+        const alignedPart = Math.floor(writeLen / ALIGN_BYTES) * ALIGN_BYTES;
+        if (alignedPart === 0) return;
+        this._commitBlock(this.pendingBuf, alignedPart);
+        const rem = writeLen - alignedPart;
+        this.pendingBuf.copy(this.pendingBuf, 0, alignedPart, writeLen);
+        this.pendingLen = rem;
+        return;
+      }
+      const padded = Math.ceil(writeLen / ALIGN_BYTES) * ALIGN_BYTES;
+      this.pendingBuf.fill(0, writeLen, padded);
+      writeLen = padded;
+    }
+    this._commitBlock(this.pendingBuf, writeLen);
+    this.pendingLen = 0;
+  }
+
+  _commitBlock(buf, rawLen) {
+    let writeLen = rawLen;
+    if (this.maxTargetBytes > 0 && this.diskOffset + writeLen > this.maxTargetBytes) {
+      const rem = this.maxTargetBytes - this.diskOffset;
+      if (rem <= 0) return;
+      writeLen = Math.floor(rem / 512) * 512;
+      if (writeLen <= 0) return;
+    }
+
+    if (this.diskOffset < HEAD_SIZE) {
+      const headTake = Math.min(writeLen, HEAD_SIZE - this.diskOffset);
+      buf.copy(this.deferredHead, this.diskOffset, 0, headTake);
+      if (this.diskOffset + headTake > this.deferredHeadLen) {
+        this.deferredHeadLen = this.diskOffset + headTake;
+      }
+      this._writeAlignedWithRetry(this.diskOffset, this.zeroBuf, headTake);
+      if (writeLen > headTake) {
+        this._writeAlignedWithRetry(this.diskOffset + headTake, buf.subarray(headTake), writeLen - headTake);
+      }
+    } else {
+      this._writeAlignedWithRetry(this.diskOffset, buf, writeLen);
+    }
+
+    this.diskOffset += writeLen;
+
+    // Auto-upshift for high-speed PSSD / USB 3.2 if no errors have occurred
+    const now = Date.now();
+    const dt = (now - this.lastSampleTime) / 1000;
+    if (dt >= 1.2) {
+      const instantSpeed = (this.diskOffset - this.lastSampleBytes) / dt;
+      this.lastSampleBytes = this.diskOffset;
+      this.lastSampleTime = now;
+      if (!this.hasDegraded) {
+        if (instantSpeed >= 60 * 1024 * 1024 && this.gearIndex > 0) {
+          this.gearIndex = 0; // 4 MiB
+        } else if (instantSpeed >= 35 * 1024 * 1024 && this.gearIndex > 1) {
+          this.gearIndex = 1; // 2 MiB
+        }
+      }
+    }
   }
 
   _write(chunk, encoding, callback) {
     try {
-      let buf = chunk;
-      let writeLen = buf.length;
-      if (writeLen % ALIGN_BYTES !== 0) {
-        const padded = Math.ceil(writeLen / ALIGN_BYTES) * ALIGN_BYTES;
-        buf = Buffer.alloc(padded, 0);
-        chunk.copy(buf, 0, 0, chunk.length);
-        writeLen = padded;
-      }
-
-      if (this.maxTargetBytes > 0 && this.diskOffset + writeLen > this.maxTargetBytes) {
-        const rem = this.maxTargetBytes - this.diskOffset;
-        if (rem <= 0) {
-          callback();
-          return;
+      let off = 0;
+      while (off < chunk.length) {
+        const targetSize = GEARS[this.gearIndex];
+        const cap = Math.min(this.pendingBuf.length, targetSize);
+        if (this.pendingLen >= cap) {
+          this._flushPending(false);
         }
-        writeLen = Math.floor(rem / 512) * 512;
-        if (writeLen <= 0) {
-          callback();
-          return;
+        const space = Math.max(ALIGN_BYTES, cap - this.pendingLen);
+        const take = Math.min(space, chunk.length - off, this.pendingBuf.length - this.pendingLen);
+        chunk.copy(this.pendingBuf, this.pendingLen, off, off + take);
+        this.pendingLen += take;
+        off += take;
+        if (this.pendingLen >= targetSize) {
+          this._flushPending(false);
         }
       }
 
-      if (this.diskOffset < HEAD_SIZE) {
-        const headTake = Math.min(writeLen, HEAD_SIZE - this.diskOffset);
-        buf.copy(this.deferredHead, this.diskOffset, 0, headTake);
-        if (this.diskOffset + headTake > this.deferredHeadLen) {
-          this.deferredHeadLen = this.diskOffset + headTake;
-        }
-        // Write zeros to the first 1 MiB for now
-        let zRem = headTake;
-        let zOff = this.diskOffset;
-        while (zRem > 0) {
-          const zStep = Math.min(this.zeroBuf.length, zRem);
-          writeAlignedWithRetry(this.outFd, zOff, this.zeroBuf, zStep);
-          zOff += zStep;
-          zRem -= zStep;
-        }
-        // If this chunk crossed past HEAD_SIZE, write the tail normally
-        if (writeLen > headTake) {
-          writeAlignedWithRetry(this.outFd, this.diskOffset + headTake, buf.subarray(headTake), writeLen - headTake);
-        }
-      } else {
-        writeAlignedWithRetry(this.outFd, this.diskOffset, buf, writeLen);
-      }
-
-      this.diskOffset += writeLen;
       this.totalInputBytes += chunk.length;
       if (typeof this.onWritten === 'function') {
-        this.onWritten(this.totalInputBytes);
+        this.onWritten(this.totalInputBytes, this.getGearInfo());
       }
       callback();
     } catch (err) {
@@ -169,16 +251,10 @@ class SafeRawDeviceWritable extends Writable {
 
   _final(callback) {
     try {
-      // Atomically write the saved first 1 MiB (MBR + Primary GPT) at offset 0
+      this._flushPending(true);
       if (this.deferredHeadLen > 0) {
         const headAligned = Math.ceil(this.deferredHeadLen / ALIGN_BYTES) * ALIGN_BYTES;
-        const stepSize = 512 * 1024;
-        let pos = 0;
-        while (pos < headAligned) {
-          const step = Math.min(stepSize, headAligned - pos);
-          writeAlignedWithRetry(this.outFd, pos, this.deferredHead.subarray(pos, pos + step), step);
-          pos += step;
-        }
+        this._writeAlignedWithRetry(0, this.deferredHead, headAligned);
       }
       callback();
     } catch (err) {
@@ -188,19 +264,19 @@ class SafeRawDeviceWritable extends Writable {
 }
 
 async function main() {
-  const [, , imagePath, diskId, statusFile, cancelFile, maxBytesArg] = process.argv;
+  const [, , imagePath, diskId, statusFile, cancelFile, maxBytesArg, deviceKindArg] = process.argv;
   if (!imagePath || !diskId || !statusFile) {
     console.error('Missing required arguments');
     process.exit(2);
   }
 
-  // Strict macOS device name validation: must be disk1..disk99, NEVER disk0
   if (!/^disk([1-9]\d*)$/.test(diskId)) {
     writeStatus(statusFile, { stage: 'error', message: `安全拦截：非法目标磁盘标识 ${diskId}` });
     process.exit(3);
   }
 
   const maxTargetBytes = Number(maxBytesArg) || 0;
+  const deviceKind = deviceKindArg || 'usb-flash';
   const diskPath = `/dev/${diskId}`;
   const rawDiskPath = `/dev/r${diskId}`;
 
@@ -208,7 +284,7 @@ async function main() {
     writeStatus(statusFile, { stage: 'preparing', message: `正在卸载 ${diskPath} 上的旧分区...` });
     execFileSync('diskutil', ['unmountDisk', 'force', diskPath], { stdio: 'pipe' });
 
-    writeStatus(statusFile, { stage: 'writing', percent: 0, message: `正在高速写入镜像到 ${rawDiskPath}（安全对齐模式）...` });
+    writeStatus(statusFile, { stage: 'writing', percent: 0, message: `正在高速写入镜像到 ${rawDiskPath}（自适应变速护盘模式）...` });
     const outFd = fs.openSync(rawDiskPath, 'r+');
     let verification;
     let writtenBytes = 0;
@@ -220,7 +296,8 @@ async function main() {
 
       const sink = new SafeRawDeviceWritable(outFd, {
         maxTargetBytes,
-        onWritten: (bytesNow) => {
+        deviceKind,
+        onWritten: (bytesNow, gear) => {
           const now = Date.now();
           if (now - lastReport < 300) return;
           lastReport = now;
@@ -235,7 +312,8 @@ async function main() {
             writtenBytes: bytesNow,
             totalBytes: total,
             speedBytesPerSec: speed,
-            etaSeconds: eta
+            etaSeconds: eta,
+            gearLabel: gear ? gear.label : ''
           });
         }
       });
@@ -261,7 +339,7 @@ async function main() {
       try {
         fs.fsyncSync(outFd);
       } catch (_) {
-        // raw char device on macOS may not support fsync; writes are already unbuffered
+        // raw char device on macOS may not support fsync
       }
       verification = verifyBootSignature(outFd);
     } finally {
@@ -297,5 +375,6 @@ if (require.main === module) {
 
 module.exports = {
   SafeRawDeviceWritable,
-  describePosixWriteError
+  describePosixWriteError,
+  gearLabel
 };

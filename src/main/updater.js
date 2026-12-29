@@ -1,14 +1,14 @@
 /**
- * Silent Background Auto-Updater with Dual Sources:
+ * Mandatory Startup Auto-Updater with Dual Sources:
  *   1. Primary: Tencent CNB (https://cnb.cool/xiaoguo2015/macos-usb-download) — fast in China
  *   2. Fallback: GitHub Releases (https://github.com/webprevious/macos-u) — automatic failover if CNB is slow or unavailable
  *
  * Behavior:
- * 1. On startup, silently checks CNB latest release (with GitHub fallback/notes merge).
- * 2. Probes CNB speed; uses CNB by default if healthy & >= 200 KB/s; if CNB is slow or fails,
- *    compares with GitHub and automatically switches to whichever is faster, with runtime failover.
- * 3. Silently downloads in background using an isolated downloader instance.
- * 4. Once completely downloaded and verified, emits "ready" so the topbar shows "🚀 升级到 vX.Y.Z".
+ * 1. Immediately checks latest release on every app launch (fast CNB-first with parallel GitHub merge).
+ * 2. If a newer version exists, marks `updateRequired = true` (locking the app UI & main IPC actions)
+ *    and immediately downloads the latest installer at high speed (CNB default, auto-switch to GitHub if slow).
+ * 3. Emits live download speed, bytes, ETA, and percentage so the mandatory update gate shows progress.
+ * 4. Once downloaded and verified, prompts the user to install immediately; app remains locked until upgraded.
  */
 const fs = require('fs');
 const path = require('path');
@@ -230,22 +230,32 @@ class SilentAutoUpdater {
     this.bgDownloader = new HighSpeedDownloader();
     this.checking = false;
     this.state = {
-      status: 'idle', // idle | checking | up-to-date | downloading | ready | error
+      status: 'checking', // checking | up-to-date | downloading | ready | error
+      mandatory: true,
+      updateRequired: false,
       currentVersion,
       latestVersion: currentVersion,
       percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
       filePath: null,
       assetName: '',
       sizeBytes: 0,
       sourceLabel: '',
       releaseUrl: '',
       releaseNotes: '',
-      message: ''
+      message: '正在检测软件最新版本...'
     };
   }
 
   getState() {
     return { ...this.state };
+  }
+
+  isLocked() {
+    return Boolean(this.state.updateRequired || this.state.status === 'checking' || this.state.status === 'error');
   }
 
   _updateState(patch) {
@@ -260,17 +270,35 @@ class SilentAutoUpdater {
   }
 
   async _discoverLatestRelease() {
-    // Query CNB first (fast in China) and GitHub in parallel; prefer CNB when same/newer version
-    const [cnbRes, ghRes] = await Promise.allSettled([
-      fetchLatestFromCnb(this.cnbRepo, 7000),
-      fetchLatestFromGithub(this.githubRepo, 8000)
-    ]);
+    // Launch CNB (fast in China) and GitHub in parallel.
+    // Don't let a slow GitHub API response stall China users for 8s: once CNB replies, give GitHub a short 1.2s grace window
+    // to enrich releaseNotes/assets, then proceed immediately!
+    const cnbPromise = fetchLatestFromCnb(this.cnbRepo, 6000)
+      .then((value) => ({ ok: true, value }))
+      .catch((reason) => ({ ok: false, reason }));
+    const ghPromise = fetchLatestFromGithub(this.githubRepo, 7000)
+      .then((value) => ({ ok: true, value }))
+      .catch((reason) => ({ ok: false, reason }));
 
-    const cnb = cnbRes.status === 'fulfilled' ? cnbRes.value : null;
-    const gh = ghRes.status === 'fulfilled' ? ghRes.value : null;
+    const cnbRes = await cnbPromise;
+    let ghRes = null;
+    if (cnbRes.ok) {
+      ghRes = await Promise.race([
+        ghPromise,
+        new Promise((resolve) => setTimeout(() => resolve({ ok: false, timedOutGrace: true }), 1200))
+      ]);
+    } else {
+      ghRes = await ghPromise;
+    }
+
+    const cnb = cnbRes.ok ? cnbRes.value : null;
+    const gh = ghRes && ghRes.ok ? ghRes.value : null;
 
     if (!cnb && !gh) {
-      const msg = (cnbRes.reason && cnbRes.reason.message) || (ghRes.reason && ghRes.reason.message) || '无法连接更新服务器';
+      const msg =
+        (cnbRes.reason && cnbRes.reason.message) ||
+        (ghRes && ghRes.reason && ghRes.reason.message) ||
+        '无法连接更新服务器，请检查网络连接';
       throw new Error(msg);
     }
 
@@ -288,25 +316,14 @@ class SilentAutoUpdater {
     }
 
     const expectedSize = (ghAsset && Number(ghAsset.size)) || 0;
-    const cnbMirror =
-      cnb && cnb.version === version
-        ? {
-            id: 'cnb-primary',
-            label: 'CNB 国内高速源',
-            url: buildCnbDownloadUrl(tag, assetName, this.cnbRepo),
-            fileName: assetName,
-            sizeBytes: expectedSize,
-            platform: 'all'
-          }
-        : {
-            // Even if CNB latest check timed out, still construct CNB mirror as candidate if GitHub found a tag
-            id: 'cnb-primary',
-            label: 'CNB 国内高速源',
-            url: buildCnbDownloadUrl(tag, assetName, this.cnbRepo),
-            fileName: assetName,
-            sizeBytes: expectedSize,
-            platform: 'all'
-          };
+    const cnbMirror = {
+      id: 'cnb-primary',
+      label: 'CNB 国内高速源',
+      url: buildCnbDownloadUrl(tag, assetName, this.cnbRepo),
+      fileName: assetName,
+      sizeBytes: expectedSize,
+      platform: 'all'
+    };
 
     const githubMirror = {
       id: 'github-fallback',
@@ -341,16 +358,23 @@ class SilentAutoUpdater {
     }
 
     this.checking = true;
-    if (manual) {
-      this._updateState({ status: 'checking', message: '正在从 CNB / GitHub 检查最新版本...' });
-    }
+    this._updateState({
+      status: 'checking',
+      message: '正在从 CNB 国内源 / GitHub 检测最新版本...'
+    });
 
     try {
       const info = await this._discoverLatestRelease();
       if (!info.version || compareVersions(info.version, this.currentVersion) <= 0) {
         this._updateState({
           status: 'up-to-date',
+          updateRequired: false,
           latestVersion: info.version || this.currentVersion,
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          speedBytesPerSec: 0,
+          etaSeconds: 0,
           releaseUrl: info.releaseUrl || '',
           message: `当前已是最新版本 v${this.currentVersion}`
         });
@@ -360,12 +384,30 @@ class SilentAutoUpdater {
       if (!info.assetName) {
         this._updateState({
           status: 'up-to-date',
+          updateRequired: false,
           latestVersion: info.version,
           releaseUrl: info.releaseUrl || '',
           message: `发现 v${info.version}，但未找到适配当前系统的安装包`
         });
         return this.getState();
       }
+
+      // Immediately lock the app as soon as a newer version is discovered!
+      this._updateState({
+        status: 'downloading',
+        updateRequired: true,
+        latestVersion: info.version,
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: info.expectedSize || 0,
+        speedBytesPerSec: 0,
+        etaSeconds: 0,
+        assetName: info.assetName,
+        sizeBytes: info.expectedSize || 0,
+        releaseUrl: info.releaseUrl,
+        releaseNotes: info.releaseNotes,
+        message: `发现新版本 v${info.version}，正在优选最快更新源（CNB / GitHub）...`
+      });
 
       const updatesDir = path.join(this.userDataDir, 'updates');
       fs.mkdirSync(updatesDir, { recursive: true });
@@ -386,15 +428,20 @@ class SilentAutoUpdater {
         if (st.size > 10 * 1024 * 1024 && (expectedSize === 0 || st.size >= Math.floor(expectedSize * 0.99))) {
           this._updateState({
             status: 'ready',
+            updateRequired: true,
             latestVersion: info.version,
             percent: 100,
+            downloadedBytes: st.size,
+            totalBytes: st.size,
+            speedBytesPerSec: 0,
+            etaSeconds: 0,
             filePath: targetPath,
             assetName: info.assetName,
             sizeBytes: st.size,
             sourceLabel: activeLabel,
             releaseUrl: info.releaseUrl,
             releaseNotes: info.releaseNotes,
-            message: `新版本 v${info.version} 已在后台下载完成，点击即可升级`
+            message: `新版本 v${info.version} 已下载完成，请点击立即安装更新后使用`
           });
           return this.getState();
         }
@@ -402,38 +449,51 @@ class SilentAutoUpdater {
 
       this._updateState({
         status: 'downloading',
+        updateRequired: true,
         latestVersion: info.version,
         percent: 0,
+        downloadedBytes: 0,
+        totalBytes: expectedSize,
+        speedBytesPerSec: 0,
+        etaSeconds: 0,
         filePath: targetPath,
         assetName: info.assetName,
         sizeBytes: expectedSize,
         sourceLabel: activeLabel,
         releaseUrl: info.releaseUrl,
         releaseNotes: info.releaseNotes,
-        message: `正在通过 ${activeLabel} 后台静默下载 v${info.version}...`
+        message: `正在通过 ${activeLabel} 高速下载 v${info.version}...`
       });
 
+      let lastEmitTs = 0;
       const res = await this.bgDownloader.downloadWithMirrors({
         mirrors: ordered,
         preferredMirrorId: ordered[0] ? ordered[0].id : 'auto',
         autoSpeedTest: false, // Already probed CNB-first with slow-fallback above
         saveDir: updatesDir,
-        connections: 4,
+        connections: 8,
         onMirrorEvent: (ev) => {
           if (ev && ev.mirror && ev.mirror.label) {
             this._updateState({
               sourceLabel: ev.mirror.label,
-              message: `正在通过 ${ev.mirror.label} 后台静默下载 v${info.version}...`
+              message: `正在通过 ${ev.mirror.label} 高速下载 v${info.version}...`
             });
           }
         },
         onProgress: (p) => {
+          const now = Date.now();
           const pct = Math.min(99, Math.max(0, Number(p.percent) || 0));
-          if (pct !== this.state.percent) {
+          if (pct !== this.state.percent || now - lastEmitTs >= 300) {
+            lastEmitTs = now;
             this._updateState({
               status: 'downloading',
+              updateRequired: true,
               percent: pct,
-              message: `正在通过 ${this.state.sourceLabel || activeLabel} 后台静默下载 v${info.version}（${pct}%）`
+              downloadedBytes: Number(p.downloadedBytes) || 0,
+              totalBytes: Number(p.totalBytes) || expectedSize || 0,
+              speedBytesPerSec: Number(p.speedBytesPerSec) || 0,
+              etaSeconds: Number(p.etaSeconds) || 0,
+              message: `正在通过 ${this.state.sourceLabel || activeLabel} 高速下载 v${info.version}（${pct}%）`
             });
           }
         }
@@ -443,24 +503,37 @@ class SilentAutoUpdater {
         const finalSize = fs.statSync(targetPath).size;
         this._updateState({
           status: 'ready',
+          updateRequired: true,
           latestVersion: info.version,
           percent: 100,
+          downloadedBytes: finalSize,
+          totalBytes: finalSize,
+          speedBytesPerSec: 0,
+          etaSeconds: 0,
           filePath: targetPath,
           assetName: info.assetName,
           sizeBytes: finalSize,
           sourceLabel: (res.mirror && res.mirror.label) || this.state.sourceLabel || activeLabel,
           releaseUrl: info.releaseUrl,
           releaseNotes: info.releaseNotes,
-          message: `新版本 v${info.version} 已下载就绪，点击「立即升级」即可更新！`
+          message: `新版本 v${info.version} 已下载完成，请立即安装更新后使用！`
         });
       } else {
-        this._updateState({ status: 'idle', message: '' });
+        this._updateState({
+          status: 'error',
+          updateRequired: true,
+          speedBytesPerSec: 0,
+          message: `新版本 v${info.version} 下载中断，请点击重试（支持断点续传）`
+        });
       }
       return this.getState();
     } catch (err) {
       this._updateState({
-        status: manual ? 'error' : 'idle',
-        message: manual ? `检查更新失败：${err.message || err}` : ''
+        status: 'error',
+        speedBytesPerSec: 0,
+        message: this.state.updateRequired
+          ? `下载新版本 v${this.state.latestVersion} 失败：${err.message || err}`
+          : `检测最新版本失败：${err.message || err}`
       });
       return this.getState();
     } finally {

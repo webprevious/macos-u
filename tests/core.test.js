@@ -34,6 +34,7 @@ const {
 } = require('../src/main/disks');
 const { SafeRawDeviceWritable } = require('../src/main/udif-writer-cli');
 const {
+  SilentAutoUpdater,
   compareVersions,
   selectReleaseAsset,
   buildExpectedAssetName,
@@ -273,6 +274,123 @@ test('Node built-in multi-range downloader downloads local HTTP server payload c
   }
 });
 
+test('Multi-range downloader recovers cleanly from 503 bursts, socket resets, bogus HTTP 200, 302 redirects, and overshoot bytes', async () => {
+  const payload = Buffer.alloc(512 * 1024); // 512 KiB -> 16 pieces of 32 KiB
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 37 + 11) & 0xff;
+
+  let reqCount = 0;
+  let injected503 = 0;
+  let injectedReset = 0;
+  let injectedBogus200 = 0;
+  let injectedRedirect = 0;
+  let injectedOvershoot = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Length': payload.length,
+        'Accept-Ranges': 'bytes'
+      });
+      res.end();
+      return;
+    }
+
+    reqCount++;
+
+    // Inject dynamic 302 redirect on /v1 -> /v2 once
+    if (req.url === '/v1/test.dmg' && injectedRedirect < 1) {
+      injectedRedirect++;
+      res.writeHead(302, { Location: '/v2/test.dmg' });
+      res.end();
+      return;
+    }
+
+    const range = req.headers.range;
+    const m = range && /bytes=(\d+)-(\d+)/.exec(range);
+    const start = m ? parseInt(m[1], 10) : 0;
+    const end = m ? Math.min(payload.length - 1, parseInt(m[2], 10)) : payload.length - 1;
+
+    // Inject 9 HTTP 503 responses to trigger rate-limit concurrency backoff
+    if (injected503 < 9 && reqCount % 2 === 0) {
+      injected503++;
+      res.writeHead(503);
+      res.end('Rate Limited');
+      return;
+    }
+
+    // Inject a misbehaving proxy returning HTTP 200 (ignoring Range) on a non-zero offset
+    if (start > 0 && injectedBogus200 < 2) {
+      injectedBogus200++;
+      res.writeHead(200, { 'Content-Length': payload.length });
+      res.end(payload);
+      return;
+    }
+
+    // Inject mid-stream TCP reset after writing half a piece
+    if (injectedReset < 3 && end - start > 1024) {
+      injectedReset++;
+      const half = Math.floor((end - start + 1) / 2);
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+        'Content-Length': end - start + 1,
+        'Accept-Ranges': 'bytes'
+      });
+      res.write(payload.subarray(start, start + half));
+      setTimeout(() => req.socket.destroy(), 10);
+      return;
+    }
+
+    // Inject overshoot response (server sends 128 extra garbage bytes past requested end)
+    if (injectedOvershoot < 2 && end < payload.length - 1) {
+      injectedOvershoot++;
+      const exactSlice = payload.subarray(start, end + 1);
+      const garbage = Buffer.alloc(128, 0xaa);
+      const bloated = Buffer.concat([exactSlice, garbage]);
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+        'Content-Length': bloated.length,
+        'Accept-Ranges': 'bytes'
+      });
+      res.end(bloated);
+      return;
+    }
+
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+      'Content-Length': end - start + 1,
+      'Accept-Ranges': 'bytes'
+    });
+    res.end(payload.subarray(start, end + 1));
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-dl-fault-'));
+
+  try {
+    const dl = new HighSpeedDownloader();
+    const outPath = path.join(tmpDir, 'fault-tolerant.dmg');
+    const result = await dl._downloadWithNodeMultiRange({
+      url: `http://127.0.0.1:${port}/v1/test.dmg`,
+      outPath,
+      expectedBytes: payload.length,
+      connections: 16
+    });
+    assert.equal(result.status, 'completed');
+    assert.ok(injectedRedirect >= 1);
+    assert.ok(injected503 >= 5);
+    assert.ok(injectedReset >= 1);
+    assert.ok(injectedBogus200 >= 1);
+    assert.ok(injectedOvershoot >= 1);
+    const actual = fs.readFileSync(outPath);
+    assert.equal(actual.length, payload.length);
+    assert.equal(actual.equals(payload), true);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('macOS diskutil plist parser extracts external device fields accurately', () => {
   const samplePlist = `
     <dict>
@@ -371,6 +489,8 @@ test('Windows Win32 raw writer streams >2 MiB binary payload with deferred 1 MiB
         String(size),
         '-MaxDiskBytes',
         String(size * 2),
+        '-DeviceKind',
+        'usb-hdd',
         '-TestOutputFile',
         dstPath
       ],
@@ -392,9 +512,85 @@ test('Windows Win32 raw writer streams >2 MiB binary payload with deferred 1 MiB
     const code = await exitPromise;
 
     assert.equal(code, 0, `win-raw-writer failed: stderr=${stderr} stdout=${stdout}`);
-    assert.match(stdout, /DONE\|2621440\|GPT\|/);
+    assert.match(stdout, /DONE\|2621440\|GPT\|[^|\r\n]+\|/);
     const actual = fs.readFileSync(dstPath);
     assert.equal(actual.length, expected.length);
+    assert.equal(actual.equals(expected), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Adaptive raw writer picks HDD 2MB / Flash 1MB initial gear and persistently downshifts to 64KB on flaky EIO', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-gear-'));
+  try {
+    const size = 2560 * 1024; // 2.5 MiB
+    const expected = Buffer.alloc(size);
+    for (let i = 0; i < size; i++) expected[i] = (i * 11 + 7) & 0xff;
+    expected[510] = 0x55;
+    expected[511] = 0xaa;
+    Buffer.from('EFI PART', 'ascii').copy(expected, 512);
+
+    const srcPath = path.join(tmpDir, 'src.img');
+    const dstPath = path.join(tmpDir, 'dst-flaky.img');
+    fs.writeFileSync(srcPath, expected);
+
+    const outFd = fs.openSync(dstPath, 'w+');
+    try {
+      // Check initial gears for usb-hdd vs usb-flash
+      const hddProbe = new SafeRawDeviceWritable(outFd, { maxTargetBytes: size * 2, deviceKind: 'usb-hdd' });
+      assert.equal(hddProbe.getGearInfo().blockSize, 2 * 1024 * 1024);
+      const flashProbe = new SafeRawDeviceWritable(outFd, { maxTargetBytes: size * 2, deviceKind: 'usb-flash' });
+      assert.equal(flashProbe.getGearInfo().blockSize, 1 * 1024 * 1024);
+
+      // Inject 2 transient EIO errors on writes larger than 64 KiB to simulate a flaky cheap USB drive
+      let injectedFailures = 0;
+      const recordedBlockSizesAfterFailure = [];
+      const flakyWriteSync = (fd, buf, offset, length, position) => {
+        if (length > 64 * 1024 && injectedFailures < 2) {
+          injectedFailures += 1;
+          const e = new Error('simulated flaky USB EIO');
+          e.code = 'EIO';
+          throw e;
+        }
+        if (injectedFailures >= 2) {
+          recordedBlockSizesAfterFailure.push(length);
+        }
+        return fs.writeSync(fd, buf, offset, length, position);
+      };
+
+      const sink = new SafeRawDeviceWritable(outFd, {
+        maxTargetBytes: size * 2,
+        deviceKind: 'usb-hdd',
+        writeSyncFn: flakyWriteSync
+      });
+      const done = new Promise((resolve, reject) => {
+        sink.on('finish', resolve);
+        sink.on('error', reject);
+      });
+      await streamImageToWritable(srcPath, sink, { maxTargetBytes: size * 2 });
+      sink.end();
+      await done;
+
+      const finalGear = sink.getGearInfo();
+      assert.equal(injectedFailures, 2);
+      assert.equal(finalGear.degraded, true);
+      assert.equal(finalGear.blockSize, 64 * 1024);
+      assert.match(finalGear.label, /兼容护盘 64KB/);
+      assert.ok(recordedBlockSizesAfterFailure.length > 0);
+      assert.equal(
+        recordedBlockSizesAfterFailure.every((len) => len <= 64 * 1024),
+        true
+      );
+
+      const ver = verifyBootSignature(outFd);
+      assert.equal(ver.valid, true);
+      assert.equal(ver.type, 'GPT');
+    } finally {
+      fs.closeSync(outFd);
+    }
+
+    const actual = fs.readFileSync(dstPath);
     assert.equal(actual.equals(expected), true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -591,6 +787,84 @@ test('Silent auto-updater prefers CNB when fast and switches to GitHub when CNB 
   assert.equal(selectReleaseAsset(assets, 'win32', 'x64').name, 'XiaoGuo-MacUSB-1.2.3-Win7-11-Setup.exe');
   assert.equal(selectReleaseAsset(assets, 'darwin', 'arm64').name, 'XiaoGuo-MacUSB-1.2.3-macOS-arm64.dmg');
   assert.equal(selectReleaseAsset(assets, 'darwin', 'x64').name, 'XiaoGuo-MacUSB-1.2.3-macOS-x64.dmg');
+});
+
+test('Mandatory startup updater locks app until up-to-date and keeps lock when newer version or network error occurs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoguo-mand-up-'));
+  try {
+    // 1. Same version -> unlocks cleanly
+    const upSame = new SilentAutoUpdater({ currentVersion: '1.2.5', userDataDir: tmpDir });
+    assert.equal(upSame.isLocked(), true); // initially checking -> locked
+    upSame._discoverLatestRelease = async () => ({
+      tag: 'v1.2.5',
+      version: '1.2.5',
+      assetName: 'XiaoGuo-MacUSB-1.2.5-Win7-11-Setup.exe',
+      expectedSize: 1024,
+      releaseUrl: 'https://cnb.cool/xiaoguo2015/macos-usb-download/-/releases/tag/v1.2.5',
+      releaseNotes: ''
+    });
+    const stSame = await upSame.checkAndSilentDownload({ manual: false });
+    assert.equal(stSame.status, 'up-to-date');
+    assert.equal(stSame.updateRequired, false);
+    assert.equal(upSame.isLocked(), false);
+
+    // 2. Network check error -> stays locked
+    const upErr = new SilentAutoUpdater({ currentVersion: '1.2.5', userDataDir: tmpDir });
+    upErr._discoverLatestRelease = async () => {
+      throw new Error('offline simulated');
+    };
+    const stErr = await upErr.checkAndSilentDownload({ manual: false });
+    assert.equal(stErr.status, 'error');
+    assert.equal(stErr.updateRequired, false);
+    assert.equal(upErr.isLocked(), true);
+
+    // 3. Newer version found + already downloaded installer -> stays strictly locked in ready state
+    const updatesDir = path.join(tmpDir, 'updates');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    const fakeInstaller = path.join(updatesDir, 'XiaoGuo-MacUSB-1.2.6-Win7-11-Setup.exe');
+    fs.writeFileSync(fakeInstaller, Buffer.alloc(11 * 1024 * 1024, 0x55));
+
+    const payload = Buffer.alloc(11 * 1024 * 1024, 0x55);
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Length': payload.length, 'Accept-Ranges': 'bytes' });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      res.end(payload.subarray(0, 64 * 1024));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address();
+    try {
+      const upNew = new SilentAutoUpdater({ currentVersion: '1.2.5', userDataDir: tmpDir });
+      upNew._discoverLatestRelease = async () => ({
+        tag: 'v1.2.6',
+        version: '1.2.6',
+        assetName: 'XiaoGuo-MacUSB-1.2.6-Win7-11-Setup.exe',
+        expectedSize: payload.length,
+        cnbMirror: {
+          id: 'cnb-primary',
+          label: 'CNB 国内高速源',
+          url: `http://127.0.0.1:${port}/XiaoGuo-MacUSB-1.2.6-Win7-11-Setup.exe`,
+          fileName: 'XiaoGuo-MacUSB-1.2.6-Win7-11-Setup.exe',
+          sizeBytes: payload.length,
+          platform: 'all'
+        },
+        githubMirror: null,
+        releaseUrl: 'https://cnb.cool/xiaoguo2015/macos-usb-download/-/releases/tag/v1.2.6',
+        releaseNotes: 'mandatory update test'
+      });
+      const stNew = await upNew.checkAndSilentDownload({ manual: false });
+      assert.equal(stNew.status, 'ready');
+      assert.equal(stNew.updateRequired, true);
+      assert.equal(stNew.latestVersion, '1.2.6');
+      assert.equal(upNew.isLocked(), true);
+    } finally {
+      server.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Windows disk detector excludes C: system drive and preferred data drive picks D/E/F/G', async () => {

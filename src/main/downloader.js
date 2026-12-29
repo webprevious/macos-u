@@ -274,7 +274,7 @@ class HighSpeedDownloader extends EventEmitter {
       hasAria2: probe.usable,
       aria2Path: probe.path,
       fallbackReason: probe.usable ? '' : probe.reason,
-      engineLabel: '内置破限速高并发引擎（默认512线程）'
+      engineLabel: '512线程破限速引擎'
     };
   }
 
@@ -640,26 +640,31 @@ class HighSpeedDownloader extends EventEmitter {
   }
 
   /**
-   * High-Concurrency Dynamic Work-Stealing Multi-Range Engine (supports up to 192 threads).
-   * - Splits file into 4 MiB sequential pieces (or 64 KiB for tiny test files)
-   * - Smart adaptive concurrency ramp-up: starts at min(16, target) and ramps up smoothly when
-   *   per-connection speed is throttled (< 400 KB/s), backing off automatically on HTTP 429/503!
-   * - Buffers 256 KiB per worker in RAM before flushing to disk (keeps CPU & HDD load super low)
-   * - Per-socket 15s stall watchdog automatically replaces dead/stalled sockets
+   * High-Concurrency Dynamic Work-Stealing Multi-Range Engine (supports up to 768 threads).
+   * - Splits file into 4 MiB sequential pieces (or >= 32 KiB for tiny test files)
+   * - Smart adaptive concurrency ramp-up with bandwidth-plateau lock:
+   *     * Starts at min(64, target) and ramps smoothly when per-connection speed is throttled (< 400 KB/s)
+   *     * Automatically STOPS adding threads once total speed stops growing (protects home routers & HDDs)
+   *     * Automatically backs off on HTTP 429/503 or connection-timeout bursts (router NAT pressure)
+   * - Strict HTTP 206 Content-Range verification, piece-boundary clamping, and live 302 redirect refresh
+   * - Guaranteed tail-piece recovery (never strands an unfinished piece after shrink or retry)
    * - Exact piece-level checkpointing to `<outPath>.partmeta.json` for 100% safe breakpoint resume
    */
   async _downloadWithNodeMultiRange({ url, outPath, expectedBytes, connections, onProgress }) {
     const head = await this._httpHead(url);
-    const finalUrl = head.finalUrl || url;
+    let activeUrl = head.finalUrl || url;
     const totalBytes = head.contentLength || expectedBytes;
     const supportsRange = head.acceptRanges && totalBytes > 0;
     const metaPath = `${outPath}.partmeta.json`;
     const maxWorkers = supportsRange ? Math.max(1, Math.min(768, Number(connections) || 512)) : 1;
 
-    // Choose sensible piece size: 4 MiB for large DMG files so 512-768 workers spread cleanly across 5-20 GB
-    const pieceSize = totalBytes >= 64 * 1024 * 1024 ? 4 * 1024 * 1024 : Math.max(32 * 1024, Math.ceil(totalBytes / Math.max(maxWorkers, 4)));
+    // Choose sensible piece size: 4 MiB for large DMG files so 64-512 workers spread cleanly across 5-20 GB
+    const pieceSize =
+      totalBytes >= 64 * 1024 * 1024
+        ? 4 * 1024 * 1024
+        : Math.max(32 * 1024, Math.ceil(totalBytes / Math.max(maxWorkers, 4)));
 
-    let pieces = []; // each: { start, end, current, done }
+    let pieces = []; // each: { start, end, current, done, inFlight }
     if (fs.existsSync(metaPath) && fs.existsSync(outPath)) {
       try {
         const saved = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
@@ -667,7 +672,7 @@ class HighSpeedDownloader extends EventEmitter {
           pieces = saved.pieces.map((p) => ({
             start: p.start,
             end: p.end,
-            current: p.current,
+            current: Math.max(p.start, Math.min(p.end + 1, p.current)),
             done: Boolean(p.done || p.current > p.end),
             inFlight: false
           }));
@@ -696,7 +701,15 @@ class HighSpeedDownloader extends EventEmitter {
     let desiredWorkers = supportsRange ? Math.min(maxWorkers, Math.max(16, Math.min(64, pieces.length))) : 1;
     let consecutiveHardErrors = 0;
     let rateLimitedHits = 0;
+    let transportErrorHits = 0;
     let fatalError = null;
+
+    // Bandwidth-plateau detection state so we don't keep piling up threads once line speed is saturated
+    let prevRampSpeed = 0;
+    let prevRampWorkers = desiredWorkers;
+    let plateauConsecutiveTicks = 0;
+    let plateauLocked = false;
+    let plateauLockedSpeed = 0;
 
     const saveMeta = () => {
       try {
@@ -723,22 +736,35 @@ class HighSpeedDownloader extends EventEmitter {
       return null;
     };
 
+    const countUnassignedPieces = () => {
+      let n = 0;
+      for (let i = 0; i < pieces.length; i++) {
+        if (!pieces[i].done && !pieces[i].inFlight) n++;
+      }
+      return n;
+    };
+
     const hasRemainingWork = () => pieces.some((p) => !p.done);
 
     const writeBufferedAt = (buf, len, pos) => {
       let written = 0;
       while (written < len) {
         const n = fs.writeSync(fd, buf, written, len - written, pos + written);
-        if (n <= 0) throw new Error('写入本地镜像文件失败（磁盘空间可能已满）');
+        if (n <= 0) {
+          const e = new Error('写入本地镜像文件失败（磁盘空间可能已满）');
+          e.isDiskFatal = true;
+          throw e;
+        }
         written += n;
       }
     };
 
     const downloadOnePiece = (piece) => {
       return new Promise((resolve, reject) => {
-        const targetUrl = finalUrl;
+        const targetUrl = activeUrl;
         const lib = targetUrl.startsWith('https://') ? https : http;
         const headers = { 'User-Agent': DEFAULT_UA };
+        const expectingPartial = supportsRange && piece.end >= 0 && (piece.current > 0 || piece.end < totalBytes - 1);
         if (supportsRange && piece.end >= 0) {
           headers.Range = `bytes=${piece.current}-${piece.end}`;
         }
@@ -752,7 +778,12 @@ class HighSpeedDownloader extends EventEmitter {
 
         const flushPieceBuf = () => {
           if (writeBufUsed > 0) {
-            writeBufferedAt(writeBuf, writeBufUsed, writeBufPos);
+            try {
+              writeBufferedAt(writeBuf, writeBufUsed, writeBufPos);
+            } catch (diskErr) {
+              diskErr.isDiskFatal = true;
+              throw diskErr;
+            }
             piece.current = writeBufPos + writeBufUsed;
             writeBufPos = piece.current;
             writeBufUsed = 0;
@@ -784,6 +815,7 @@ class HighSpeedDownloader extends EventEmitter {
             return;
           }
           if (Date.now() - lastDataTs > 15000) {
+            transportErrorHits++;
             if (reqRef) {
               try {
                 reqRef.destroy();
@@ -797,8 +829,14 @@ class HighSpeedDownloader extends EventEmitter {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             res.resume();
             this.activeHttpReqs.delete(req);
-            // Redirect handled on next retry with updated URL
-            finish(new Error(`REDIRECT:${res.headers.location}`));
+            try {
+              activeUrl = new URL(res.headers.location, targetUrl).toString();
+            } catch (_) {
+              activeUrl = res.headers.location;
+            }
+            const e = new Error(`REDIRECT:${activeUrl}`);
+            e.isRedirect = true;
+            finish(e);
             return;
           }
           if (res.statusCode === 429 || res.statusCode === 503) {
@@ -807,6 +845,15 @@ class HighSpeedDownloader extends EventEmitter {
             rateLimitedHits++;
             const e = new Error(`HTTP ${res.statusCode}`);
             e.statusCode = res.statusCode;
+            finish(e);
+            return;
+          }
+          if (expectingPartial && res.statusCode === 200) {
+            // Proxy/server ignored Range header; reject so we never corrupt offset data
+            res.resume();
+            this.activeHttpReqs.delete(req);
+            const e = new Error('服务器忽略了分片 Range 请求（返回 HTTP 200），已拒绝写入并重试');
+            e.statusCode = 200;
             finish(e);
             return;
           }
@@ -819,6 +866,20 @@ class HighSpeedDownloader extends EventEmitter {
             return;
           }
 
+          if (res.statusCode === 206 && res.headers['content-range']) {
+            const crMatch = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(String(res.headers['content-range']));
+            if (crMatch) {
+              const respStart = Number(crMatch[1]);
+              if (respStart !== piece.current) {
+                res.resume();
+                this.activeHttpReqs.delete(req);
+                const e = new Error(`分片起始偏移校验不匹配（期望 ${piece.current}，收到 ${respStart}）`);
+                finish(e);
+                return;
+              }
+            }
+          }
+
           consecutiveHardErrors = 0;
           res.on('data', (chunk) => {
             if (this.aborted) {
@@ -826,10 +887,32 @@ class HighSpeedDownloader extends EventEmitter {
               return;
             }
             lastDataTs = Date.now();
+            // Strictly clamp incoming data to this piece's [start, end] boundary so adjacent pieces are never overwritten
+            let limit = chunk.length;
+            let hitPieceBoundary = false;
+            if (supportsRange && piece.end >= 0) {
+              const remainingInPiece = piece.end + 1 - (writeBufPos + writeBufUsed);
+              if (remainingInPiece <= 0) {
+                try {
+                  flushPieceBuf();
+                  piece.done = true;
+                  finish(null);
+                } catch (diskErr) {
+                  finish(diskErr);
+                }
+                req.destroy();
+                return;
+              }
+              if (limit >= remainingInPiece) {
+                if (limit > remainingInPiece) hitPieceBoundary = true;
+                limit = remainingInPiece;
+              }
+            }
+
             let off = 0;
-            while (off < chunk.length) {
+            while (off < limit) {
               const space = WRITE_BUF_SIZE - writeBufUsed;
-              const take = Math.min(space, chunk.length - off);
+              const take = Math.min(space, limit - off);
               chunk.copy(writeBuf, writeBufUsed, off, off + take);
               writeBufUsed += take;
               off += take;
@@ -843,6 +926,17 @@ class HighSpeedDownloader extends EventEmitter {
                   return;
                 }
               }
+            }
+
+            if (hitPieceBoundary) {
+              try {
+                flushPieceBuf();
+                piece.done = true;
+                finish(null);
+              } catch (diskErr) {
+                finish(diskErr);
+              }
+              req.destroy();
             }
           });
 
@@ -861,6 +955,7 @@ class HighSpeedDownloader extends EventEmitter {
 
           res.on('error', (err) => {
             this.activeHttpReqs.delete(req);
+            transportErrorHits++;
             finish(err);
           });
         });
@@ -869,38 +964,55 @@ class HighSpeedDownloader extends EventEmitter {
         this.activeHttpReqs.add(req);
         req.on('timeout', () => {
           this.activeHttpReqs.delete(req);
+          transportErrorHits++;
           req.destroy();
           finish(new Error('CONNECT_TIMEOUT'));
         });
         req.on('error', (err) => {
           this.activeHttpReqs.delete(req);
+          transportErrorHits++;
           finish(err);
         });
       });
     };
 
-    const workerLoop = async (workerId) => {
+    const spawnedPromises = [];
+    const workerLoop = async () => {
       activeWorkers++;
       try {
-        while (!this.aborted && !fatalError && workerId < desiredWorkers) {
+        while (!this.aborted && !fatalError) {
+          // Respect rate-limit / NAT backoff shrink, while always keeping at least 1 worker alive
+          if (activeWorkers > desiredWorkers && activeWorkers > 1) break;
           const piece = pickNextPiece();
           if (!piece) break;
+          let shouldRetryDelay = false;
           try {
             await downloadOnePiece(piece);
           } catch (err) {
             if (this.aborted) break;
-            if (err && (err.statusCode === 404 || err.statusCode === 403 || err.statusCode === 410)) {
+            if (err && err.isDiskFatal) {
               fatalError = err;
               break;
             }
-            consecutiveHardErrors++;
-            if (consecutiveHardErrors >= Math.max(24, maxWorkers * 2)) {
+            if (err && err.isRedirect) {
+              // Redirect URL already updated in activeUrl; retry promptly without counting as hard failure
+              shouldRetryDelay = false;
+            } else if (err && (err.statusCode === 404 || err.statusCode === 403 || err.statusCode === 410)) {
               fatalError = err;
               break;
+            } else {
+              consecutiveHardErrors++;
+              if (consecutiveHardErrors >= Math.max(24, maxWorkers * 2)) {
+                fatalError = err;
+                break;
+              }
+              shouldRetryDelay = true;
             }
-            await new Promise((r) => setTimeout(r, 800));
           } finally {
             piece.inFlight = false;
+          }
+          if (shouldRetryDelay && !this.aborted && !fatalError) {
+            await new Promise((r) => setTimeout(r, 800));
           }
         }
       } finally {
@@ -908,12 +1020,13 @@ class HighSpeedDownloader extends EventEmitter {
       }
     };
 
-    const spawnedPromises = [];
-    let nextWorkerId = 0;
     const ensureWorkers = () => {
-      while (nextWorkerId < desiredWorkers && hasRemainingWork() && !this.aborted && !fatalError) {
-        const wid = nextWorkerId++;
-        spawnedPromises.push(workerLoop(wid));
+      if (this.aborted || fatalError) return;
+      const unassigned = countUnassignedPieces();
+      if (unassigned <= 0) return;
+      const target = Math.min(desiredWorkers, activeWorkers + unassigned);
+      while (activeWorkers < target && !this.aborted && !fatalError) {
+        spawnedPromises.push(workerLoop());
       }
     };
 
@@ -929,20 +1042,55 @@ class HighSpeedDownloader extends EventEmitter {
       lastBytes = downloadedTotal;
       lastTime = now;
 
-      // Fast adaptive concurrency ramp-up / backoff every 1 second until full line speed!
+      // Smart adaptive concurrency control every 1 second:
+      // 1) Back off smoothly on 429/503 rate limits or router NAT socket-error bursts
+      // 2) Ramp up when throttled per-connection (< 400 KB/s), but STOP once bandwidth hits plateau!
+      // 3) Always revive workers if any unassigned tail pieces are waiting after a retry
       if (supportsRange && !this.aborted && !fatalError) {
-        if (rateLimitedHits >= 8) {
-          desiredWorkers = Math.max(32, Math.floor(desiredWorkers * 0.8));
+        if (rateLimitedHits >= 8 || transportErrorHits >= Math.max(16, Math.floor(activeWorkers * 0.25))) {
+          desiredWorkers = Math.max(16, Math.floor(desiredWorkers * 0.75));
           rateLimitedHits = 0;
+          transportErrorHits = 0;
+          plateauLocked = true;
+          plateauLockedSpeed = Math.max(plateauLockedSpeed, speed);
         } else if (desiredWorkers < maxWorkers && hasRemainingWork()) {
           const perConnSpeed = activeWorkers > 0 ? speed / activeWorkers : 0;
-          // If each connection is throttled (< 400 KB/s) and total speed < 60 MB/s, ramp up aggressively!
-          if (perConnSpeed < 400 * 1024 && speed < 60 * 1024 * 1024) {
-            const step = 128;
-            desiredWorkers = Math.min(maxWorkers, desiredWorkers + step);
-            ensureWorkers();
+
+          // If previously locked at plateau but speed dropped < 65% with no errors, unlock to compensate
+          if (plateauLocked && plateauLockedSpeed > 512 * 1024 && speed < plateauLockedSpeed * 0.65) {
+            plateauLocked = false;
+            plateauConsecutiveTicks = 0;
+            prevRampSpeed = speed;
+            prevRampWorkers = activeWorkers;
+          }
+
+          if (!plateauLocked && perConnSpeed < 400 * 1024 && speed < 60 * 1024 * 1024) {
+            // Check whether the previous ramp-up actually produced >= 8% throughput gain
+            if (activeWorkers >= prevRampWorkers + 32 && prevRampSpeed > 2 * 1024 * 1024) {
+              const gainRatio = (speed - prevRampSpeed) / prevRampSpeed;
+              if (gainRatio < 0.08) {
+                plateauConsecutiveTicks++;
+              } else {
+                plateauConsecutiveTicks = 0;
+                prevRampSpeed = speed;
+                prevRampWorkers = activeWorkers;
+              }
+            } else if (speed > prevRampSpeed) {
+              prevRampSpeed = speed;
+              prevRampWorkers = activeWorkers;
+            }
+
+            if (plateauConsecutiveTicks >= 2) {
+              // Line bandwidth is already saturated; lock current concurrency to protect home router
+              plateauLocked = true;
+              plateauLockedSpeed = Math.max(speed, prevRampSpeed);
+            } else {
+              const step = desiredWorkers < 128 ? 64 : 96;
+              desiredWorkers = Math.min(maxWorkers, desiredWorkers + step);
+            }
           }
         }
+        ensureWorkers();
       }
 
       if (ticks % 2 === 0) saveMeta();
@@ -962,12 +1110,13 @@ class HighSpeedDownloader extends EventEmitter {
     }, 1000);
 
     try {
-      // Wait until all spawned workers complete (and re-check in case ramp-up added more promises)
-      let idx = 0;
-      while (idx < spawnedPromises.length) {
-        const batch = spawnedPromises.slice(idx);
-        idx = spawnedPromises.length;
+      // Wait until all workers finish AND loop back if any released/retried tail piece still needs pickup
+      while (!this.aborted && !fatalError) {
+        ensureWorkers();
+        if (spawnedPromises.length === 0) break;
+        const batch = spawnedPromises.splice(0, spawnedPromises.length);
         await Promise.all(batch);
+        if (!hasRemainingWork()) break;
       }
       saveMeta();
     } finally {
