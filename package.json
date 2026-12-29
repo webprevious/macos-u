@@ -1,7 +1,7 @@
 {
   "name": "xiaoguo-macos-usb",
   "productName": "小果Mac启动盘",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "纯小白专用的 macOS 系统启动U盘一键制作工具（支持 Windows 7/8/10/11 与 macOS）",
   "main": "src/main/index.js",
   "author": "MacUSB Studio",

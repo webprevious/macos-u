@@ -806,27 +806,81 @@ function bindEvents() {
     updateStep1Button();
   };
 
-  // Pick local image
-  $('btnPickLocalImage').onclick = async () => {
+  const applySelectedLocalImage = (info, autoGoStep2 = false) => {
+    if (!info) return;
+    state.sourceMode = 'local';
+    state.localImage = info;
+    $('modeLocalBtn').classList.add('active');
+    $('modeOnlineBtn').classList.remove('active');
+    $('onlineCatalogView').style.display = 'none';
+    $('localImageView').style.display = 'block';
+
+    const formatLabel =
+      info.format === 'udif'
+        ? 'Apple UDIF 压缩镜像（将自动边解压边写入，不占额外硬盘空间）'
+        : info.format === 'apple-pkg'
+          ? '苹果官方 InstallAssistant.pkg（将调用原生 createinstallmedia 制作）'
+          : '原始磁盘镜像（.iso / .img / .raw）';
+
+    const box = $('localSelectedBox');
+    box.style.display = 'block';
+    box.innerHTML = `
+      <strong>✅ 已成功识别本地镜像：${info.fileName}</strong><br/>
+      文件路径：${info.filePath}<br/>
+      格式类型：${formatLabel}<br/>
+      文件大小：${fmtBytes(info.fileSize)} · 写入所需 U 盘/移动硬盘容量：≥ ${getRequiredUsbGbLabel()} GB（实际解压约 ${fmtBytes(info.uncompressedBytes)}）
+    `;
+    updateStep1Button();
+    if (autoGoStep2 && !state.jobRunning) {
+      goToStep(2);
+      showToast(`已导入本地镜像「${info.fileName}」，请插入并选择 U 盘 / 移动硬盘`);
+    } else {
+      showToast('已导入本地镜像，请点右下角「下一步」选择 U 盘 / 移动硬盘');
+    }
+  };
+
+  // Pick local image (both Step 1 drop card button AND prominent Topbar quick button)
+  const triggerPickLocalImage = async (autoGoStep2 = false) => {
+    if (state.jobRunning) {
+      showToast('当前正在执行任务，请先等待完成或取消后再导入本地镜像');
+      return;
+    }
     try {
       const info = await api.chooseLocalImage();
       if (!info) return;
-      state.localImage = info;
-      const box = $('localSelectedBox');
-      box.style.display = 'block';
-      box.innerHTML = `
-        <strong>✅ 已成功识别本地镜像：${info.fileName}</strong><br/>
-        文件路径：${info.filePath}<br/>
-        格式类型：${info.format === 'udif' ? 'Apple UDIF 压缩镜像（将自动边解压边写入）' : '原始磁盘镜像'} ·
-        文件大小：${fmtBytes(info.fileSize)} ·
-        写入所需容量：${fmtBytes(info.uncompressedBytes)}
-      `;
-      updateStep1Button();
-      showToast('已导入本地镜像，请点下一步选择 U 盘 / 移动硬盘');
+      applySelectedLocalImage(info, autoGoStep2);
     } catch (err) {
       showToast(`读取镜像失败：${err.message || err}`);
     }
   };
+
+  $('btnPickLocalImage').onclick = () => triggerPickLocalImage(false);
+  $('btnTopImportLocal').onclick = () => triggerPickLocalImage(true);
+
+  // Drag-and-drop support anywhere on the drop zone or Step 1 window
+  const dropZone = $('localDropZone');
+  const handleDropFile = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (dropZone) dropZone.classList.remove('dragover');
+    if (state.jobRunning) return;
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!f || !f.path) return;
+    try {
+      const info = await api.inspectImage(f.path);
+      applySelectedLocalImage(info, false);
+    } catch (err) {
+      showToast(`无法识别拖入的文件：${err.message || err}`);
+    }
+  };
+  document.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    if (dropZone && state.sourceMode === 'local') dropZone.classList.add('dragover');
+  });
+  document.addEventListener('dragleave', () => {
+    if (dropZone) dropZone.classList.remove('dragover');
+  });
+  document.addEventListener('drop', handleDropFile);
 
   // Download dir picker
   const pickDir = async () => {
@@ -1098,7 +1152,8 @@ function bindEvents() {
     $('setDownloadDir').value = state.appInfo.settings.downloadDir || '';
     $('setFreeSpaceHint').textContent =
       state.appInfo.freeBytes > 0 ? `该盘剩余可用空间：${fmtBytes(state.appInfo.freeBytes)}` : '';
-    $('setConnections').value = String(state.appInfo.settings.connections || 8);
+    $('setConnections').value = String(state.appInfo.settings.connections || 512);
+    if (!$('setConnections').value) $('setConnections').value = '512';
     $('setAutoSpeedTest').checked = state.appInfo.settings.autoSpeedTest !== false;
     $('setRemoteCatalogUrl').value = state.appInfo.settings.remoteCatalogUrl || '';
     $('appleOfficialSettingsRow').style.display = state.appInfo.platform === 'darwin' ? 'flex' : 'none';
@@ -1108,10 +1163,15 @@ function bindEvents() {
   };
   $('btnCloseSettings').onclick = () => ($('settingsModal').style.display = 'none');
   $('btnSaveSettings').onclick = async () => {
-    const connections = Number($('setConnections').value) || 8;
+    const connections = Number($('setConnections').value) || 512;
     const autoSpeedTest = $('setAutoSpeedTest').checked;
     const remoteCatalogUrl = $('setRemoteCatalogUrl').value.trim();
-    state.appInfo.settings = await api.saveSettings({ connections, autoSpeedTest, remoteCatalogUrl });
+    state.appInfo.settings = await api.saveSettings({
+      connections,
+      connectionsMigratedV124: true,
+      autoSpeedTest,
+      remoteCatalogUrl
+    });
     $('settingsModal').style.display = 'none';
     showToast('设置已保存');
   };

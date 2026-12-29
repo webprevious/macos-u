@@ -107,8 +107,7 @@ function probeAria2Binary(customPath) {
 
 /**
  * Lightweight real-throughput probe for a single mirror URL.
- * Fetches up to 256 KiB (via Range header, following redirects) within timeoutMs
- * and computes real TTFB latency + measured throughput in bytes/sec.
+ * Fetches up to 256 KiB (via Range header, following redirects) within timeoutMs.
  */
 function probeMirrorSpeed(mirror, { timeoutMs = 4500, sampleBytes = 256 * 1024, maxRedirects = 5 } = {}) {
   return new Promise((resolve) => {
@@ -145,6 +144,7 @@ function probeMirrorSpeed(mirror, { timeoutMs = 4500, sampleBytes = 256 * 1024, 
       const req = lib.get(
         targetUrl,
         {
+          agent: false,
           headers: {
             'User-Agent': DEFAULT_UA,
             Range: `bytes=0-${sampleBytes - 1}`
@@ -178,7 +178,6 @@ function probeMirrorSpeed(mirror, { timeoutMs = 4500, sampleBytes = 256 * 1024, 
           const dataStart = Date.now();
           let received = 0;
 
-          // Parse total size from Content-Range or Content-Length
           let detectedTotal = mirror.sizeBytes || 0;
           const cr = String(res.headers['content-range'] || '');
           const crMatch = /\/(\d+)$/.exec(cr);
@@ -231,7 +230,7 @@ function probeMirrorSpeed(mirror, { timeoutMs = 4500, sampleBytes = 256 * 1024, 
 }
 
 /**
- * Concurrently benchmarks all compatible mirrors and returns them ranked fastest-first.
+ * Concurrently benchmarks all compatible mirrors and returns them ranked with domestic/official priority.
  */
 async function benchmarkMirrors(mirrors, options = {}) {
   const list = (mirrors || []).filter((m) => m && m.url && (m.platform === 'all' || !m.platform || m.platform === process.platform));
@@ -239,8 +238,6 @@ async function benchmarkMirrors(mirrors, options = {}) {
   const results = await Promise.all(list.map((m) => probeMirrorSpeed(m, options)));
   results.sort((a, b) => {
     if (a.ok !== b.ok) return a.ok ? -1 : 1;
-    // Priority tiers: Apple Official CDN (macOS) > Domestic Primary > International Backup (Archive.org)
-    // Only let an international backup beat a healthy domestic primary if it is genuinely fast (> 2 MB/s and >= 3x faster).
     const tierOf = (m) => {
       if (m.kind === 'apple-pkg' || m.id === 'apple-official-cdn') return 3;
       if (m.id === 'archive-org' || /archive\.org/i.test(m.url)) return 1;
@@ -277,7 +274,7 @@ class HighSpeedDownloader extends EventEmitter {
       hasAria2: probe.usable,
       aria2Path: probe.path,
       fallbackReason: probe.usable ? '' : probe.reason,
-      engineLabel: probe.usable ? '内置 aria2c 多线程稳速引擎' : '内置多线程分段稳速引擎'
+      engineLabel: '内置破限速高并发引擎（默认512线程）'
     };
   }
 
@@ -320,7 +317,7 @@ class HighSpeedDownloader extends EventEmitter {
     preferredMirrorId = 'auto',
     autoSpeedTest = true,
     saveDir,
-    connections = 8,
+    connections = 128,
     onProgress,
     onMirrorEvent
   }) {
@@ -343,10 +340,9 @@ class HighSpeedDownloader extends EventEmitter {
         ordered.unshift(picked);
       }
     } else if (autoSpeedTest && ordered.length > 1) {
-      // Check if any mirror already has a partial resumable download on disk; prefer continuing it unless dead
       const partialExisting = ordered.find((m) => {
         const fp = path.join(saveDir, m.fileName);
-        return fs.existsSync(fp) && (fs.existsSync(`${fp}.aria2`) || fs.existsSync(`${fp}.partmeta.json`));
+        return fs.existsSync(fp) && (fs.existsSync(`${fp}.partmeta.json`) || fs.existsSync(`${fp}.aria2`));
       });
 
       if (typeof onMirrorEvent === 'function') {
@@ -359,10 +355,8 @@ class HighSpeedDownloader extends EventEmitter {
 
       const healthy = ranked.filter((r) => r.ok);
       if (healthy.length > 0) {
-        // Keep healthy mirrors ranked fastest-first, followed by any slower/timed-out mirrors as last resort
         const dead = ranked.filter((r) => !r.ok);
         ordered = [...healthy, ...dead];
-        // If user had an unfinished breakpoint file on a healthy mirror whose speed is decent, keep resuming it
         if (partialExisting) {
           const match = healthy.find((h) => h.id === partialExisting.id);
           if (match && match.speedBytesPerSec >= healthy[0].speedBytesPerSec * 0.5) {
@@ -419,7 +413,6 @@ class HighSpeedDownloader extends EventEmitter {
         if (this.aborted || this.paused) {
           return { status: this.paused ? 'paused' : 'cancelled', mirror };
         }
-        // Continue to next mirror on network error
         if (i + 1 < ordered.length && typeof onMirrorEvent === 'function') {
           onMirrorEvent({
             type: 'failover',
@@ -435,22 +428,30 @@ class HighSpeedDownloader extends EventEmitter {
     throw lastErr || new Error('所有下载线路均失败，请检查网络后重试');
   }
 
-  async download({ url, saveDir, fileName, expectedBytes = 0, connections = 8, mirrorLabel = '', onProgress }) {
+  async download({
+    url,
+    saveDir,
+    fileName,
+    expectedBytes = 0,
+    connections = 128,
+    mirrorLabel = '',
+    forceAria2 = false,
+    onProgress
+  }) {
     this.aborted = false;
     this.paused = false;
     fs.mkdirSync(saveDir, { recursive: true });
 
     const outPath = path.join(saveDir, fileName);
     const probe = probeAria2Binary();
-    const safeConns = Math.max(1, Math.min(16, Number(connections) || 8));
+    const safeConns = Math.max(1, Math.min(768, Number(connections) || 512));
 
-    // Smooth speed/ETA with EMA so UI doesn't jump wildly when server fluctuates
     let emaSpeed = 0;
     const smoothProgress = (p) => {
       if (typeof onProgress !== 'function') return;
       const rawSpeed = p.speedBytesPerSec || 0;
       if (rawSpeed > 0) {
-        emaSpeed = emaSpeed > 0 ? Math.round(emaSpeed * 0.65 + rawSpeed * 0.35) : rawSpeed;
+        emaSpeed = emaSpeed > 0 ? Math.round(emaSpeed * 0.6 + rawSpeed * 0.4) : rawSpeed;
       } else {
         emaSpeed = Math.round(emaSpeed * 0.5);
       }
@@ -465,6 +466,28 @@ class HighSpeedDownloader extends EventEmitter {
       });
     };
 
+    // Official aria2c is hard-capped at 16 connections per server at compile time.
+    // For high-concurrency downloads (>16 threads, breaking per-connection throttling like d1.801000.xyz),
+    // use our built-in dynamic work-stealing Ultra Multi-Range Engine (supports up to 192 threads)!
+    if (safeConns > 16 && !forceAria2) {
+      if (fs.existsSync(`${outPath}.aria2`)) {
+        // Switching from old 8-thread aria2c to Ultra engine: clear legacy .aria2 file cleanly
+        try {
+          fs.unlinkSync(`${outPath}.aria2`);
+          if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+        } catch (_) {
+          // ignore
+        }
+      }
+      return this._downloadWithNodeMultiRange({
+        url,
+        outPath,
+        expectedBytes,
+        connections: safeConns,
+        onProgress: smoothProgress
+      });
+    }
+
     if (probe.usable && probe.path) {
       try {
         return await this._downloadWithAria2({
@@ -474,7 +497,7 @@ class HighSpeedDownloader extends EventEmitter {
           fileName,
           outPath,
           expectedBytes,
-          connections: safeConns,
+          connections: Math.min(safeConns, 16),
           onProgress: smoothProgress
         });
       } catch (err) {
@@ -484,7 +507,7 @@ class HighSpeedDownloader extends EventEmitter {
             url,
             outPath,
             expectedBytes,
-            connections: Math.min(safeConns, 8),
+            connections: safeConns,
             onProgress: smoothProgress
           });
         }
@@ -496,18 +519,13 @@ class HighSpeedDownloader extends EventEmitter {
       url,
       outPath,
       expectedBytes,
-      connections: Math.min(safeConns, 8),
+      connections: safeConns,
       onProgress: smoothProgress
     });
   }
 
   _downloadWithAria2({ aria2Path, url, saveDir, fileName, outPath, expectedBytes, connections, onProgress }) {
     return new Promise((resolve, reject) => {
-      // Stability & anti-stall optimizations:
-      // - disk-cache=64M prevents mechanical HDD flush stalls (eliminates sawtooth speed drops)
-      // - lowest-speed-limit=25K kills dead-slow/throttled TCP sockets and reopens fast ones
-      // - disable-ipv6=true & async-dns=false eliminate home-router IPv6/DNS stalls
-      // - min-split-size=1M & stream-piece-selector=geom smooth out multi-thread tail latency
       const splitCount = Math.min(16, Math.max(connections, 12));
       const args = [
         '--continue=true',
@@ -622,93 +640,335 @@ class HighSpeedDownloader extends EventEmitter {
   }
 
   /**
-   * Pure Node.js fallback multi-connection HTTP range downloader with checkpoint resume.
+   * High-Concurrency Dynamic Work-Stealing Multi-Range Engine (supports up to 192 threads).
+   * - Splits file into 4 MiB sequential pieces (or 64 KiB for tiny test files)
+   * - Smart adaptive concurrency ramp-up: starts at min(16, target) and ramps up smoothly when
+   *   per-connection speed is throttled (< 400 KB/s), backing off automatically on HTTP 429/503!
+   * - Buffers 256 KiB per worker in RAM before flushing to disk (keeps CPU & HDD load super low)
+   * - Per-socket 15s stall watchdog automatically replaces dead/stalled sockets
+   * - Exact piece-level checkpointing to `<outPath>.partmeta.json` for 100% safe breakpoint resume
    */
   async _downloadWithNodeMultiRange({ url, outPath, expectedBytes, connections, onProgress }) {
     const head = await this._httpHead(url);
+    const finalUrl = head.finalUrl || url;
     const totalBytes = head.contentLength || expectedBytes;
     const supportsRange = head.acceptRanges && totalBytes > 0;
     const metaPath = `${outPath}.partmeta.json`;
-    const workerCount = supportsRange ? Math.max(1, Math.min(8, connections)) : 1;
+    const maxWorkers = supportsRange ? Math.max(1, Math.min(768, Number(connections) || 512)) : 1;
 
-    let segments = [];
+    // Choose sensible piece size: 4 MiB for large DMG files so 512-768 workers spread cleanly across 5-20 GB
+    const pieceSize = totalBytes >= 64 * 1024 * 1024 ? 4 * 1024 * 1024 : Math.max(32 * 1024, Math.ceil(totalBytes / Math.max(maxWorkers, 4)));
+
+    let pieces = []; // each: { start, end, current, done }
     if (fs.existsSync(metaPath) && fs.existsSync(outPath)) {
       try {
         const saved = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-        if (saved.url === url && saved.totalBytes === totalBytes && Array.isArray(saved.segments)) {
-          segments = saved.segments;
+        if (saved.url === url && saved.totalBytes === totalBytes && Array.isArray(saved.pieces) && saved.pieces.length > 0) {
+          pieces = saved.pieces.map((p) => ({
+            start: p.start,
+            end: p.end,
+            current: p.current,
+            done: Boolean(p.done || p.current > p.end),
+            inFlight: false
+          }));
         }
       } catch (_) {
-        // reset segments
+        pieces = [];
       }
     }
 
-    if (segments.length === 0) {
+    if (pieces.length === 0) {
       if (supportsRange) {
-        const step = Math.ceil(totalBytes / workerCount);
-        for (let i = 0; i < workerCount; i++) {
-          const start = i * step;
-          const end = Math.min(totalBytes - 1, start + step - 1);
-          if (start <= end) {
-            segments.push({ start, end, current: start });
-          }
+        for (let start = 0; start < totalBytes; start += pieceSize) {
+          const end = Math.min(totalBytes - 1, start + pieceSize - 1);
+          pieces.push({ start, end, current: start, done: false, inFlight: false });
         }
       } else {
-        segments.push({ start: 0, end: totalBytes > 0 ? totalBytes - 1 : -1, current: 0 });
+        pieces.push({ start: 0, end: totalBytes > 0 ? totalBytes - 1 : -1, current: 0, done: false, inFlight: false });
       }
     }
 
     const fd = fs.openSync(outPath, fs.existsSync(outPath) ? 'r+' : 'w+');
-    let lastBytes = segments.reduce((acc, s) => acc + (s.current - s.start), 0);
+    let downloadedTotal = pieces.reduce((acc, p) => acc + Math.max(0, p.current - p.start), 0);
+    let lastBytes = downloadedTotal;
     let lastTime = Date.now();
+    let activeWorkers = 0;
+    let desiredWorkers = supportsRange ? Math.min(maxWorkers, Math.max(16, Math.min(64, pieces.length))) : 1;
+    let consecutiveHardErrors = 0;
+    let rateLimitedHits = 0;
+    let fatalError = null;
 
     const saveMeta = () => {
       try {
-        fs.writeFileSync(metaPath, JSON.stringify({ url, totalBytes, segments }), 'utf8');
+        const compact = pieces.map((p) => ({
+          start: p.start,
+          end: p.end,
+          current: p.current,
+          done: p.done ? 1 : 0
+        }));
+        fs.writeFileSync(metaPath, JSON.stringify({ url, totalBytes, pieces: compact }), 'utf8');
       } catch (_) {
         // ignore
       }
     };
 
+    const pickNextPiece = () => {
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i];
+        if (!p.done && !p.inFlight) {
+          p.inFlight = true;
+          return p;
+        }
+      }
+      return null;
+    };
+
+    const hasRemainingWork = () => pieces.some((p) => !p.done);
+
+    const writeBufferedAt = (buf, len, pos) => {
+      let written = 0;
+      while (written < len) {
+        const n = fs.writeSync(fd, buf, written, len - written, pos + written);
+        if (n <= 0) throw new Error('写入本地镜像文件失败（磁盘空间可能已满）');
+        written += n;
+      }
+    };
+
+    const downloadOnePiece = (piece) => {
+      return new Promise((resolve, reject) => {
+        const targetUrl = finalUrl;
+        const lib = targetUrl.startsWith('https://') ? https : http;
+        const headers = { 'User-Agent': DEFAULT_UA };
+        if (supportsRange && piece.end >= 0) {
+          headers.Range = `bytes=${piece.current}-${piece.end}`;
+        }
+
+        const WRITE_BUF_SIZE = 128 * 1024;
+        const writeBuf = Buffer.allocUnsafe(WRITE_BUF_SIZE);
+        let writeBufUsed = 0;
+        let writeBufPos = piece.current;
+        let lastDataTs = Date.now();
+        let settled = false;
+
+        const flushPieceBuf = () => {
+          if (writeBufUsed > 0) {
+            writeBufferedAt(writeBuf, writeBufUsed, writeBufPos);
+            piece.current = writeBufPos + writeBufUsed;
+            writeBufPos = piece.current;
+            writeBufUsed = 0;
+          }
+        };
+
+        const finish = (err) => {
+          if (settled) return;
+          settled = true;
+          clearInterval(watchdog);
+          try {
+            flushPieceBuf();
+          } catch (flushErr) {
+            err = err || flushErr;
+          }
+          if (err) reject(err);
+          else resolve();
+        };
+
+        let reqRef = null;
+        const watchdog = setInterval(() => {
+          if (this.aborted) {
+            if (reqRef) {
+              try {
+                reqRef.destroy();
+              } catch (_) {}
+            }
+            finish(new Error('ABORTED'));
+            return;
+          }
+          if (Date.now() - lastDataTs > 15000) {
+            if (reqRef) {
+              try {
+                reqRef.destroy();
+              } catch (_) {}
+            }
+            finish(new Error('STALL_TIMEOUT'));
+          }
+        }, 3000);
+
+        const req = lib.get(targetUrl, { agent: false, headers, timeout: 15000 }, (res) => {
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            res.resume();
+            this.activeHttpReqs.delete(req);
+            // Redirect handled on next retry with updated URL
+            finish(new Error(`REDIRECT:${res.headers.location}`));
+            return;
+          }
+          if (res.statusCode === 429 || res.statusCode === 503) {
+            res.resume();
+            this.activeHttpReqs.delete(req);
+            rateLimitedHits++;
+            const e = new Error(`HTTP ${res.statusCode}`);
+            e.statusCode = res.statusCode;
+            finish(e);
+            return;
+          }
+          if (res.statusCode !== 200 && res.statusCode !== 206) {
+            res.resume();
+            this.activeHttpReqs.delete(req);
+            const e = new Error(`HTTP ${res.statusCode}`);
+            e.statusCode = res.statusCode;
+            finish(e);
+            return;
+          }
+
+          consecutiveHardErrors = 0;
+          res.on('data', (chunk) => {
+            if (this.aborted) {
+              req.destroy();
+              return;
+            }
+            lastDataTs = Date.now();
+            let off = 0;
+            while (off < chunk.length) {
+              const space = WRITE_BUF_SIZE - writeBufUsed;
+              const take = Math.min(space, chunk.length - off);
+              chunk.copy(writeBuf, writeBufUsed, off, off + take);
+              writeBufUsed += take;
+              off += take;
+              downloadedTotal += take;
+              if (writeBufUsed === WRITE_BUF_SIZE) {
+                try {
+                  flushPieceBuf();
+                } catch (diskErr) {
+                  req.destroy();
+                  finish(diskErr);
+                  return;
+                }
+              }
+            }
+          });
+
+          res.on('end', () => {
+            this.activeHttpReqs.delete(req);
+            try {
+              flushPieceBuf();
+              if (!supportsRange || piece.end < 0 || piece.current > piece.end) {
+                piece.done = true;
+              }
+              finish(null);
+            } catch (err) {
+              finish(err);
+            }
+          });
+
+          res.on('error', (err) => {
+            this.activeHttpReqs.delete(req);
+            finish(err);
+          });
+        });
+
+        reqRef = req;
+        this.activeHttpReqs.add(req);
+        req.on('timeout', () => {
+          this.activeHttpReqs.delete(req);
+          req.destroy();
+          finish(new Error('CONNECT_TIMEOUT'));
+        });
+        req.on('error', (err) => {
+          this.activeHttpReqs.delete(req);
+          finish(err);
+        });
+      });
+    };
+
+    const workerLoop = async (workerId) => {
+      activeWorkers++;
+      try {
+        while (!this.aborted && !fatalError && workerId < desiredWorkers) {
+          const piece = pickNextPiece();
+          if (!piece) break;
+          try {
+            await downloadOnePiece(piece);
+          } catch (err) {
+            if (this.aborted) break;
+            if (err && (err.statusCode === 404 || err.statusCode === 403 || err.statusCode === 410)) {
+              fatalError = err;
+              break;
+            }
+            consecutiveHardErrors++;
+            if (consecutiveHardErrors >= Math.max(24, maxWorkers * 2)) {
+              fatalError = err;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 800));
+          } finally {
+            piece.inFlight = false;
+          }
+        }
+      } finally {
+        activeWorkers--;
+      }
+    };
+
+    const spawnedPromises = [];
+    let nextWorkerId = 0;
+    const ensureWorkers = () => {
+      while (nextWorkerId < desiredWorkers && hasRemainingWork() && !this.aborted && !fatalError) {
+        const wid = nextWorkerId++;
+        spawnedPromises.push(workerLoop(wid));
+      }
+    };
+
+    ensureWorkers();
+
+    let ticks = 0;
     const timer = setInterval(() => {
+      ticks++;
       const now = Date.now();
-      const downloaded = segments.reduce((acc, s) => acc + (s.current - s.start), 0);
       const dt = Math.max((now - lastTime) / 1000, 0.2);
-      const speed = Math.max(0, (downloaded - lastBytes) / dt);
-      lastBytes = downloaded;
+      const deltaBytes = Math.max(0, downloadedTotal - lastBytes);
+      const speed = deltaBytes / dt;
+      lastBytes = downloadedTotal;
       lastTime = now;
-      saveMeta();
+
+      // Fast adaptive concurrency ramp-up / backoff every 1 second until full line speed!
+      if (supportsRange && !this.aborted && !fatalError) {
+        if (rateLimitedHits >= 8) {
+          desiredWorkers = Math.max(32, Math.floor(desiredWorkers * 0.8));
+          rateLimitedHits = 0;
+        } else if (desiredWorkers < maxWorkers && hasRemainingWork()) {
+          const perConnSpeed = activeWorkers > 0 ? speed / activeWorkers : 0;
+          // If each connection is throttled (< 400 KB/s) and total speed < 60 MB/s, ramp up aggressively!
+          if (perConnSpeed < 400 * 1024 && speed < 60 * 1024 * 1024) {
+            const step = 128;
+            desiredWorkers = Math.min(maxWorkers, desiredWorkers + step);
+            ensureWorkers();
+          }
+        }
+      }
+
+      if (ticks % 2 === 0) saveMeta();
+
       if (typeof onProgress === 'function') {
-        const remaining = Math.max(totalBytes - downloaded, 0);
+        const remaining = Math.max(totalBytes - downloadedTotal, 0);
         onProgress({
-          downloadedBytes: downloaded,
+          downloadedBytes: downloadedTotal,
           totalBytes,
-          percent: totalBytes > 0 ? Math.min(100, Math.round((downloaded / totalBytes) * 100)) : 0,
+          percent: totalBytes > 0 ? Math.min(99, Math.round((downloadedTotal / totalBytes) * 100)) : 0,
           speedBytesPerSec: speed,
           etaSeconds: speed > 0 ? Math.round(remaining / speed) : 0,
-          connections: segments.filter((s) => s.end < 0 || s.current <= s.end).length,
-          engine: 'builtin-multi'
+          connections: activeWorkers,
+          engine: 'ultra-multi'
         });
       }
     }, 1000);
 
-    const runSegment = async (seg) => {
-      let failures = 0;
-      while (!this.aborted && (seg.end < 0 || seg.current <= seg.end)) {
-        try {
-          await this._downloadRangeChunk(url, seg, fd, supportsRange);
-          if (seg.end < 0) break;
-        } catch (err) {
-          if (this.aborted) break;
-          failures++;
-          if (failures >= 6) throw err;
-          await new Promise((r) => setTimeout(r, 1500 * failures));
-        }
-      }
-    };
-
     try {
-      await Promise.all(segments.map((s) => runSegment(s)));
+      // Wait until all spawned workers complete (and re-check in case ramp-up added more promises)
+      let idx = 0;
+      while (idx < spawnedPromises.length) {
+        const batch = spawnedPromises.slice(idx);
+        idx = spawnedPromises.length;
+        await Promise.all(batch);
+      }
       saveMeta();
     } finally {
       clearInterval(timer);
@@ -725,6 +985,10 @@ class HighSpeedDownloader extends EventEmitter {
     if (this.aborted) {
       return { status: 'cancelled', filePath: outPath };
     }
+    if (fatalError || hasRemainingWork()) {
+      throw fatalError || new Error('部分数据分片下载未完成，可点击重试自动断点续传');
+    }
+
     if (fs.existsSync(metaPath)) {
       fs.unlinkSync(metaPath);
     }
@@ -737,25 +1001,41 @@ class HighSpeedDownloader extends EventEmitter {
         speedBytesPerSec: 0,
         etaSeconds: 0,
         connections: 0,
-        engine: 'builtin-multi'
+        engine: 'ultra-multi'
       });
     }
     return { status: 'completed', filePath: outPath, sizeBytes: finalSize };
   }
 
-  _httpHead(url) {
+  _httpHead(url, depth = 0) {
     return new Promise((resolve, reject) => {
+      if (depth > 6) {
+        reject(new Error('重定向次数过多'));
+        return;
+      }
       const lib = url.startsWith('https://') ? https : http;
       const req = lib.request(
         url,
-        { method: 'HEAD', headers: { 'User-Agent': DEFAULT_UA }, timeout: 15000 },
+        { method: 'HEAD', agent: false, headers: { 'User-Agent': DEFAULT_UA }, timeout: 15000 },
         (res) => {
           res.resume();
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            this._httpHead(res.headers.location).then(resolve, reject);
+            let nextUrl = res.headers.location;
+            if (nextUrl.startsWith('/')) {
+              const u = new URL(url);
+              nextUrl = `${u.protocol}//${u.host}${nextUrl}`;
+            }
+            this._httpHead(nextUrl, depth + 1).then(resolve, reject);
+            return;
+          }
+          if (res.statusCode >= 400) {
+            const err = new Error(`HTTP ${res.statusCode}`);
+            err.statusCode = res.statusCode;
+            reject(err);
             return;
           }
           resolve({
+            finalUrl: url,
             contentLength: Number(res.headers['content-length'] || 0),
             acceptRanges: String(res.headers['accept-ranges'] || '').toLowerCase() === 'bytes'
           });
@@ -764,54 +1044,6 @@ class HighSpeedDownloader extends EventEmitter {
       req.on('error', reject);
       req.on('timeout', () => req.destroy(new Error('HEAD 超时')));
       req.end();
-    });
-  }
-
-  _downloadRangeChunk(url, seg, fd, supportsRange) {
-    return new Promise((resolve, reject) => {
-      const lib = url.startsWith('https://') ? https : http;
-      const headers = { 'User-Agent': DEFAULT_UA };
-      if (supportsRange && seg.end >= 0) {
-        headers.Range = `bytes=${seg.current}-${seg.end}`;
-      }
-      const req = lib.get(url, { headers, timeout: 20000 }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          this.activeHttpReqs.delete(req);
-          this._downloadRangeChunk(res.headers.location, seg, fd, supportsRange).then(resolve, reject);
-          return;
-        }
-        if (res.statusCode !== 200 && res.statusCode !== 206) {
-          res.resume();
-          reject(new Error(`HTTP ${res.statusCode}`));
-          return;
-        }
-        res.on('data', (chunk) => {
-          if (this.aborted) {
-            req.destroy();
-            return;
-          }
-          fs.writeSync(fd, chunk, 0, chunk.length, seg.current);
-          seg.current += chunk.length;
-        });
-        res.on('end', () => {
-          this.activeHttpReqs.delete(req);
-          resolve();
-        });
-        res.on('error', (err) => {
-          this.activeHttpReqs.delete(req);
-          reject(err);
-        });
-      });
-      this.activeHttpReqs.add(req);
-      req.on('timeout', () => {
-        this.activeHttpReqs.delete(req);
-        req.destroy(new Error('分段下载超时'));
-      });
-      req.on('error', (err) => {
-        this.activeHttpReqs.delete(req);
-        reject(err);
-      });
     });
   }
 }

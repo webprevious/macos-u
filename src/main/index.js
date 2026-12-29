@@ -43,7 +43,7 @@ async function resolveDefaultDownloadDir() {
 async function loadSettings() {
   const defaults = {
     downloadDir: await resolveDefaultDownloadDir(),
-    connections: 8,
+    connections: 512,
     autoSpeedTest: true,
     preferredMirrorId: 'auto',
     remoteCatalogUrl: ''
@@ -52,6 +52,11 @@ async function loadSettings() {
     const p = getSettingsPath();
     if (fs.existsSync(p)) {
       const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+      // Auto-upgrade legacy low-thread defaults (<=16) to new 512-thread Ultra engine
+      if ((!saved.connections || saved.connections <= 16) && !saved.connectionsMigratedV124) {
+        saved.connections = 512;
+        saved.connectionsMigratedV124 = true;
+      }
       // Ensure saved drive still exists on Windows; if not, fall back to preferred D/E/F/G
       if (saved.downloadDir && process.platform === 'win32') {
         const root = saved.downloadDir.slice(0, 3);
@@ -219,16 +224,30 @@ function registerIpc() {
   });
 
   ipcMain.handle('dialog:chooseLocalImage', async () => {
+    const exts = process.platform === 'darwin' ? ['dmg', 'iso', 'img', 'raw', 'cdr', 'pkg'] : ['dmg', 'iso', 'img', 'raw', 'cdr'];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: '选择本地已下载的 macOS 系统镜像 (.dmg / .img / .iso)',
+      title: '选择电脑里已下载好的 macOS 系统镜像 (.dmg / .iso / .img)',
       properties: ['openFile'],
       filters: [
-        { name: 'macOS 系统镜像', extensions: ['dmg', 'img', 'iso', 'raw', 'cdr'] },
+        { name: 'macOS 系统镜像', extensions: exts },
         { name: '所有文件', extensions: ['*'] }
       ]
     });
     if (res.canceled || !res.filePaths[0]) return null;
     const filePath = res.filePaths[0];
+    if (filePath.toLowerCase().endsWith('.pkg')) {
+      if (process.platform !== 'darwin') {
+        throw new Error('Windows 端不支持直接将 .pkg 写入 U 盘，请选择 .dmg / .iso / .img 镜像文件');
+      }
+      const st = fs.statSync(filePath);
+      return {
+        filePath,
+        fileName: path.basename(filePath),
+        format: 'apple-pkg',
+        fileSize: st.size,
+        uncompressedBytes: st.size + 1024 * 1024 * 1024
+      };
+    }
     const info = inspectImage(filePath);
     return {
       filePath,
@@ -238,7 +257,28 @@ function registerIpc() {
   });
 
   ipcMain.handle('image:inspect', async (_, filePath) => {
-    return inspectImage(filePath);
+    if (!filePath || !fs.existsSync(filePath)) {
+      throw new Error('找不到所选镜像文件');
+    }
+    if (filePath.toLowerCase().endsWith('.pkg')) {
+      if (process.platform !== 'darwin') {
+        throw new Error('Windows 端不支持直接将 .pkg 写入 U 盘，请选择 .dmg / .iso / .img 镜像文件');
+      }
+      const st = fs.statSync(filePath);
+      return {
+        filePath,
+        fileName: path.basename(filePath),
+        format: 'apple-pkg',
+        fileSize: st.size,
+        uncompressedBytes: st.size + 1024 * 1024 * 1024
+      };
+    }
+    const info = inspectImage(filePath);
+    return {
+      filePath,
+      fileName: path.basename(filePath),
+      ...info
+    };
   });
 
   ipcMain.handle('shell:openFolder', async (_, targetPath) => {
@@ -291,7 +331,7 @@ function registerIpc() {
       preferredMirrorId: opts.preferredMirrorId || settings.preferredMirrorId || 'auto',
       autoSpeedTest: opts.autoSpeedTest !== undefined ? opts.autoSpeedTest : settings.autoSpeedTest !== false,
       saveDir,
-      connections: opts.connections || settings.connections || 8,
+      connections: opts.connections || settings.connections || 512,
       onProgress: (p) => sendToRenderer('download:progress', p),
       onMirrorEvent: (ev) => sendToRenderer('download:mirror', ev)
     });

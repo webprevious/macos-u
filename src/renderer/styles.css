@@ -229,6 +229,32 @@ body {
   line-height: 1.2;
 }
 
+.btn-local-quick {
+  background: #fff5e6;
+  color: #b54708;
+  border: 1.5px solid #f7c57c;
+  font-weight: 700;
+}
+
+.btn-local-quick:hover:not(:disabled) {
+  background: #ffe8c7;
+  border-color: #f59e0b;
+}
+
+.local-drop-card.dragover {
+  border-color: var(--primary);
+  background: #eef6ff;
+  box-shadow: 0 0 0 4px rgba(0, 113, 227, 0.14);
+}
+
+.mode-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 /* Mode Switch */
 .mode-switch {
   display: inline-flex;

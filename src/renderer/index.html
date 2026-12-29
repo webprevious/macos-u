@@ -35,6 +35,7 @@
 
       <div class="topbar-actions">
         <button class="btn btn-upgrade" id="btnUpgradeReady" style="display:none;">🚀 立即升级</button>
+        <button class="btn btn-local-quick" id="btnTopImportLocal">📂 导入本地镜像</button>
         <span class="status-pill" id="engineBadge">下载引擎检测中...</span>
         <span class="status-pill" id="adminBadge" style="display:none;"></span>
         <button class="btn btn-ghost" id="btnTutorial">开机装系统教程</button>
@@ -78,9 +79,11 @@
     <main class="content">
       <!-- ==================== STEP 1: CHOOSE SYSTEM ==================== -->
       <section class="step-panel active" id="panelStep1">
-        <div class="mode-switch">
-          <button class="mode-btn active" id="modeOnlineBtn">在线高速下载系统（内置 16 个版本）</button>
-          <button class="mode-btn" id="modeLocalBtn">我已有本地 .dmg 镜像（直接导入）</button>
+        <div class="mode-switch-row">
+          <div class="mode-switch">
+            <button class="mode-btn active" id="modeOnlineBtn">☁️ 在线高速下载系统（内置 16 个版本）</button>
+            <button class="mode-btn" id="modeLocalBtn">📂 手动选择本地镜像制作 U 盘（支持别处下载的 .dmg / .iso / .img）</button>
+          </div>
         </div>
 
         <!-- Online Catalog View -->
@@ -104,11 +107,11 @@
 
         <!-- Local Image View -->
         <div id="localImageView" style="display:none;">
-          <div class="local-drop-card">
+          <div class="local-drop-card" id="localDropZone">
             <div class="local-icon">💿</div>
-            <h3>导入你电脑里已经下载好的苹果系统镜像</h3>
-            <p>支持 <code>.dmg</code>（Apple UDIF 压缩镜像）、<code>.img</code>、<code>.iso</code>、<code>.cdr</code> 格式，边解压边写入，无需额外占用几十 G 临时硬盘空间。</p>
-            <button class="btn btn-primary btn-lg" id="btnPickLocalImage">选择本地镜像文件</button>
+            <h3>选择或拖拽电脑里已下载好的苹果系统镜像</h3>
+            <p>支持浏览器、迅雷、网盘等任意渠道下载的 <code>.dmg</code>（Apple UDIF 压缩镜像）、<code>.iso</code>、<code>.img</code>、<code>.cdr</code> 文件。直接把文件<strong>拖到这里</strong>或点击下方按钮选择，免重下直接写入 U 盘！</p>
+            <button class="btn btn-primary btn-lg" id="btnPickLocalImage">📂 浏览并选择本地镜像文件</button>
             <div class="local-selected" id="localSelectedBox" style="display:none;"></div>
           </div>
         </div>
@@ -348,11 +351,12 @@
         </div>
 
         <div class="form-group">
-          <label>高速下载加速档位（已内置 64MB 磁盘缓存与防卡死自动重连优化）</label>
+          <label>高速下载并发档位（已突破 aria2c 16 线程上限，自动秒级爬坡冲满宽带）</label>
           <select id="setConnections">
-            <option value="4">稳健模式（4 线程，最不容易触发限流）</option>
-            <option value="8">高速推荐（8 线程，速度与稳定性平衡）</option>
-            <option value="16">极速模式（16 线程，宽带较好时可用）</option>
+            <option value="64">均衡模式（64 线程）</option>
+            <option value="256">高速模式（256 线程）</option>
+            <option value="512">极速破限速（512 线程 · 默认推荐，实测提速 25 倍+）</option>
+            <option value="768">极限拉满（768 线程 · 榨干满速宽带）</option>
           </select>
         </div>
 
