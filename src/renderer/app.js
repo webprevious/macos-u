@@ -19,6 +19,7 @@ const state = {
   dlStartBytes: null,
   dlLastBytes: 0,
   dlLastMirrorLabel: '',
+  beginnerTipShownOnBoot: false,
   currentImagePath: null,
   selectedMirrorId: 'auto', // 'auto' or specific mirror.id
   mirrorBenchCache: {}, // versionId -> benchmark results
@@ -212,13 +213,24 @@ function goToStep(step) {
 }
 
 // ==================== Step 1 Rendering ====================
+function shortYearLabel(label) {
+  return String(label || '')
+    .replace('（老款 Mac）', '')
+    .replace('（Intel / M1）', '')
+    .replace('（M1 / M2 / M3 / M4）', '')
+    .replace(/\s*～\s*/g, '-')
+    .replace(/\s*年及以前/g, '年前')
+    .replace(/\s*年及以后/g, '年后')
+    .replace(/\s+年/g, '年');
+}
+
 function renderYearChips() {
   const container = $('yearChips');
   container.innerHTML = '';
 
   const allBtn = document.createElement('button');
   allBtn.className = `year-chip ${state.selectedYearId === 'all' ? 'active' : ''}`;
-  allBtn.textContent = '显示全部 16 个版本';
+  allBtn.textContent = `全部(${(state.catalog.versions || []).length})`;
   allBtn.onclick = () => {
     state.selectedYearId = 'all';
     renderYearChips();
@@ -229,7 +241,8 @@ function renderYearChips() {
   for (const yr of state.catalog.yearRanges || []) {
     const btn = document.createElement('button');
     btn.className = `year-chip ${state.selectedYearId === yr.id ? 'active' : ''}`;
-    btn.textContent = yr.label;
+    btn.textContent = shortYearLabel(yr.label);
+    btn.title = yr.label;
     btn.onclick = () => {
       state.selectedYearId = yr.id;
       renderYearChips();
@@ -305,38 +318,42 @@ function renderVersionGrid() {
     };
 
     const tags = [];
-    if (isRec) tags.push('<span class="tag tag-rec">★ 为你的年份推荐</span>');
-    if (v.hasAppleOfficial) tags.push('<span class="tag tag-apple">🍎 苹果官方满速源</span>');
-    if (v.mirrors && v.mirrors.length > 1) tags.push(`<span class="tag tag-multi">${v.mirrors.length} 条线路</span>`);
-    if (v.badge) tags.push(`<span class="tag tag-badge">${v.badge}</span>`);
+    if (isRec) tags.push('<span class="tag tag-rec">★ 推荐</span>');
+    if (v.hasAppleOfficial) tags.push('<span class="tag tag-apple">🍎 苹果官方</span>');
 
     const wxTier = getWechatTier(v);
     if (wxTier === 'latest') {
-      tags.push('<span class="tag tag-wx">✓ 支持新版微信</span>');
+      tags.push('<span class="tag tag-wx">新版微信</span>');
     } else if (wxTier === 'legacy') {
-      tags.push('<span class="tag tag-wx-legacy">✓ 支持老版微信</span>');
+      tags.push('<span class="tag tag-wx-legacy">老版微信</span>');
     } else {
-      tags.push('<span class="tag tag-nowx">✕ 不支持微信</span>');
+      tags.push('<span class="tag tag-nowx">不支持微信</span>');
     }
 
     if (v.localStatus === 'complete') {
-      tags.push('<span class="tag tag-cached">✅ 已下载好</span>');
+      tags.push('<span class="tag tag-cached">已下载</span>');
     } else if (v.localStatus === 'partial') {
-      tags.push('<span class="tag tag-partial">⏸ 可断点续传</span>');
+      tags.push('<span class="tag tag-partial">可续传</span>');
     }
+
+    if (v.mirrors && v.mirrors.length > 1) tags.push(`<span class="tag tag-multi">${v.mirrors.length}线路</span>`);
+
+    const compactYear = String(v.yearHint || '')
+      .replace('的电脑', '')
+      .replace(/\s*～\s*/g, '-');
 
     card.innerHTML = `
       <div class="vc-top">
-        <div class="vc-title">${v.displayName}</div>
-        ${isSelected ? '<span class="vc-selected-badge">✓ 已选中</span>' : ''}
+        <div class="vc-title" title="${v.displayName}">${v.displayName}</div>
+        ${isSelected ? '<span class="vc-selected-badge">✓ 已选</span>' : ''}
       </div>
       <div class="vc-tags">${tags.join('')}</div>
       <div class="vc-meta">
-        <span>💻 ${v.yearHint}</span>
+        <span>💻 ${compactYear}</span>
         <span>📦 ${fmtBytes(v.sizeBytes)}</span>
-        <span>🔌 需 ≥${v.minUsbGb}GB</span>
+        <span>🔌 ≥${v.minUsbGb}GB</span>
       </div>
-      <div class="vc-note">${v.notes || ''}</div>
+      <div class="vc-note" title="${v.notes || ''}">${v.notes || ''}</div>
     `;
     grid.appendChild(card);
   }
@@ -350,10 +367,10 @@ function updateStep1Button() {
   const pill = $('step1SelectedPill');
   const sub = $('btnToStep2Sub');
   if (pill) {
-    pill.textContent = ready ? `✓ 当前已选：${getSelectedImageTitle()}` : '请先在上方点击选择一个苹果系统';
+    pill.textContent = ready ? `✓ 已选：${getSelectedImageTitle()}` : '请先选择系统';
   }
   if (sub) {
-    sub.textContent = ready ? `将制作 ${getSelectedImageTitle()}（需 ≥${getRequiredUsbGbLabel()}GB）` : '请先选择一个系统';
+    sub.textContent = ready ? `需 ≥${getRequiredUsbGbLabel()}GB U盘/移动硬盘` : '请先选择一个系统';
   }
   const dlBtn = $('btnDownloadOnly');
   if (dlBtn) {
@@ -792,18 +809,11 @@ async function refreshAppInfoAndCatalog() {
   state.catalog = await api.getCatalog();
 
   $('appVersion').textContent = `v${state.appInfo.version}`;
-  $('engineBadge').textContent = `⚡ ${state.appInfo.engineInfo.engineLabel}`;
 
   if (state.appInfo.platform === 'win32') {
-    const ab = $('adminBadge');
-    ab.style.display = 'inline-block';
     if (state.appInfo.isAdmin) {
-      ab.textContent = '🛡️ 管理员';
-      ab.className = 'status-pill';
       $('adminWarningBanner').style.display = 'none';
     } else {
-      ab.textContent = '⚠️ 非管理员模式';
-      ab.className = 'status-pill warn';
       $('adminWarningBanner').style.display = 'block';
     }
   }
@@ -896,6 +906,11 @@ function applyUpdateState(up) {
 
   if (up.status === 'up-to-date') {
     overlay.style.display = 'none';
+    if (!state.beginnerTipShownOnBoot) {
+      state.beginnerTipShownOnBoot = true;
+      const tipModal = $('beginnerTipModal');
+      if (tipModal) tipModal.style.display = 'flex';
+    }
     return;
   }
 
@@ -1011,6 +1026,16 @@ function applyUpdateState(up) {
 function updateDownloadDirDisplay(dir, freeBytes) {
   $('downloadDirText').textContent = dir || '未设置';
   $('freeSpaceText').textContent = freeBytes > 0 ? `剩余可用 ${fmtBytes(freeBytes)}` : '';
+  const mini = $('footerFreeMini');
+  if (mini) {
+    if (freeBytes > 0 && dir) {
+      const driveMatch = String(dir).match(/^([A-Za-z]:\\)/);
+      const shortDrive = driveMatch ? `${driveMatch[1]} ` : '';
+      mini.textContent = `(${shortDrive}剩 ${fmtBytes(freeBytes)})`;
+    } else {
+      mini.textContent = '';
+    }
+  }
 }
 
 function bindEvents() {
@@ -1225,6 +1250,49 @@ function bindEvents() {
   });
 
   // Tutorial modal
+  // Beginner tips modal
+  const tipModal = $('beginnerTipModal');
+  if ($('btnBeginnerTip') && tipModal) {
+    $('btnBeginnerTip').onclick = () => {
+      tipModal.style.display = 'flex';
+    };
+    $('btnCloseBeginnerTip').onclick = () => {
+      tipModal.style.display = 'none';
+    };
+    $('btnOkBeginnerTip').onclick = () => {
+      tipModal.style.display = 'none';
+    };
+    tipModal.onclick = (e) => {
+      if (e.target === tipModal) tipModal.style.display = 'none';
+    };
+  }
+
+  // Footer storage & mirror popover
+  const footerMoreBtn = $('btnFooterMore');
+  const footerPopover = $('footerMorePopover');
+  const closeFooterPopover = () => {
+    if (footerPopover) footerPopover.style.display = 'none';
+  };
+  if (footerMoreBtn && footerPopover) {
+    footerMoreBtn.onclick = (e) => {
+      e.stopPropagation();
+      const isOpen = footerPopover.style.display === 'block';
+      footerPopover.style.display = isOpen ? 'none' : 'block';
+    };
+    footerPopover.onclick = (e) => e.stopPropagation();
+    document.addEventListener('click', closeFooterPopover);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeFooterPopover();
+        if (tipModal && tipModal.style.display === 'flex') tipModal.style.display = 'none';
+      }
+    });
+    ['btnChangeDir', 'btnOpenDownloadDir', 'btnMirrorSpeedTest'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('click', closeFooterPopover, true);
+    });
+  }
+
   $('btnTutorial').onclick = () => {
     $('modalGuideContent').innerHTML = renderGuideHtml('intel');
     document.querySelectorAll('[data-modal-guide]').forEach((b) => {

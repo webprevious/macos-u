@@ -36,8 +36,7 @@
       <div class="topbar-actions">
         <button class="btn btn-upgrade" id="btnUpgradeReady" style="display:none;">🚀 立即升级</button>
         <button class="btn btn-local-quick" id="btnTopImportLocal" style="display:none;">📂 导入本地镜像</button>
-        <span class="status-pill" id="engineBadge">下载引擎检测中...</span>
-        <span class="status-pill" id="adminBadge" style="display:none;"></span>
+        <button class="btn btn-tip" id="btnBeginnerTip">💡 小白必看</button>
         <button class="btn btn-ghost" id="btnTutorial">开机装系统教程</button>
         <button class="btn btn-ghost" id="btnSettings">设置与更新</button>
       </div>
@@ -88,17 +87,8 @@
 
         <!-- Online Catalog View -->
         <div id="onlineCatalogView">
-          <div class="tip-box">
-            <span class="tip-icon">💡</span>
-            <div class="tip-body">
-              <strong>小白必看：</strong>
-              1. 微信支持：<strong>10.12 及以下不支持微信</strong>，<strong>10.13 ～ 11 支持老版微信</strong>，<strong>12 及以上支持新版微信</strong>；
-              2. 老电脑不是系统越高越好（版本越高越吃配置），点下面你电脑的年份，我帮你挑最流畅的！
-            </div>
-          </div>
-
           <div class="year-picker">
-            <span class="year-label">你的 Mac 是哪一年的？</span>
+            <span class="year-label">Mac 年份：</span>
             <div class="year-chips" id="yearChips"></div>
           </div>
 
@@ -259,24 +249,31 @@
     <footer class="fixed-footer" id="fixedFooter">
       <!-- Step 1 Footer -->
       <div class="footer-bar active" id="footerStep1">
-        <div class="save-dir-info">
-          <div class="save-dir-line">
-            <span class="selected-pill" id="step1SelectedPill">✓ 当前已选：未选择</span>
-          </div>
-          <div class="save-dir-subline">
-            <span>镜像保存：</span>
-            <strong id="downloadDirText">检测中...</strong>
-            <span class="free-space-tag" id="freeSpaceText"></span>
-            <button class="link-btn" id="btnChangeDir">更换存放盘</button>
-            <button class="link-btn" id="btnOpenDownloadDir">打开文件夹</button>
-            <button class="link-btn" id="btnMirrorSpeedTest">📶 线路测速/切换</button>
+        <div class="footer-left-compact">
+          <span class="selected-pill" id="step1SelectedPill">✓ 已选：未选择</span>
+          <div class="footer-more-wrap">
+            <button class="btn btn-ghost footer-more-btn" id="btnFooterMore" type="button">
+              ⚙ 存储与线路 <span id="footerFreeMini" class="footer-free-mini"></span> ▾
+            </button>
+            <div class="footer-popover" id="footerMorePopover" style="display:none;">
+              <div class="footer-popover-info">
+                <div class="footer-popover-label">镜像保存位置</div>
+                <div class="footer-popover-path" id="downloadDirText">检测中...</div>
+                <span class="free-space-tag" id="freeSpaceText"></span>
+              </div>
+              <div class="footer-popover-actions">
+                <button class="footer-pop-item" id="btnChangeDir" type="button">📁 更换存放盘</button>
+                <button class="footer-pop-item" id="btnOpenDownloadDir" type="button">📂 打开存放文件夹</button>
+                <button class="footer-pop-item" id="btnMirrorSpeedTest" type="button">📶 线路测速 / 切换</button>
+              </div>
+            </div>
           </div>
         </div>
         <div class="footer-btn-group">
-          <button class="btn btn-secondary btn-lg btn-dl-only" id="btnDownloadOnly" disabled>
+          <button class="btn btn-secondary btn-dl-only" id="btnDownloadOnly" disabled>
             ⬇ 仅下载系统包
           </button>
-          <button class="btn btn-primary btn-lg btn-next-highlight" id="btnToStep2" disabled>
+          <button class="btn btn-primary btn-next-highlight" id="btnToStep2" disabled>
             <span>下一步：选择 U 盘 / 移动硬盘 →</span>
             <span class="btn-next-sub" id="btnToStep2Sub">请先选择一个系统</span>
           </button>
@@ -470,6 +467,39 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" id="btnOkTutorial">看懂了，关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== BEGINNER TIPS MODAL ==================== -->
+  <div class="modal-backdrop" id="beginnerTipModal" style="display:none;">
+    <div class="modal modal-tip">
+      <div class="modal-head modal-head-tip">
+        <h3>💡 小白必看 · 选系统前先花 5 秒看一眼</h3>
+        <button class="icon-close" id="btnCloseBeginnerTip">✕</button>
+      </div>
+      <div class="modal-body beginner-tip-body">
+        <div class="beginner-tip-item">
+          <div class="bt-num">1</div>
+          <div>
+            <strong>微信支持说明：</strong>
+            <ul class="bt-list">
+              <li><span class="tag tag-nowx">✕ 不支持微信</span> <strong>10.12 及以下</strong>：无法安装使用微信。</li>
+              <li><span class="tag tag-wx-legacy">✓ 老版微信</span> <strong>10.13 ～ 11</strong>：支持老版微信，适合老款 Mac 养老。</li>
+              <li><span class="tag tag-wx">✓ 新版微信</span> <strong>12 及以上</strong>：支持新版微信，功能更齐全。</li>
+            </ul>
+          </div>
+        </div>
+        <div class="beginner-tip-item">
+          <div class="bt-num">2</div>
+          <div>
+            <strong>老电脑不是系统越高越好：</strong>
+            版本越高越吃配置，容易发热卡顿。点击界面上方的 <strong>Mac 年份按钮</strong>，软件会自动帮你挑出最流畅的推荐版本！
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="btnOkBeginnerTip">知道了，开始选系统</button>
       </div>
     </div>
   </div>
