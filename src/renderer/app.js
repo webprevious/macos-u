@@ -14,6 +14,11 @@ const state = {
   jobMode: 'full', // 'full' | 'download-only'
   jobRunning: false,
   dlPaused: false,
+  dlActive: false,
+  dlStartedAt: 0,
+  dlStartBytes: null,
+  dlLastBytes: 0,
+  dlLastMirrorLabel: '',
   currentImagePath: null,
   selectedMirrorId: 'auto', // 'auto' or specific mirror.id
   mirrorBenchCache: {}, // versionId -> benchmark results
@@ -58,6 +63,52 @@ function showToast(msg) {
   el._t = setTimeout(() => {
     el.style.display = 'none';
   }, 2800);
+}
+
+function beginDownloadTracking() {
+  state.dlActive = true;
+  state.dlStartedAt = Date.now();
+  state.dlStartBytes = null;
+  state.dlLastBytes = 0;
+  state.dlLastMirrorLabel = '';
+}
+
+function applyDownloadCompletedUI(totalBytes, stateLabel) {
+  state.dlActive = false;
+  const elapsedSec = state.dlStartedAt > 0 ? Math.max(0, (Date.now() - state.dlStartedAt) / 1000) : 0;
+  const finalBytes = Math.max(state.dlLastBytes, Number(totalBytes) || 0);
+  const sessionBytes =
+    state.dlStartBytes !== null && finalBytes > state.dlStartBytes
+      ? finalBytes - state.dlStartBytes
+      : 0;
+
+  $('dlStageBadge').className = 'stage-badge done';
+  $('dlStateText').textContent = stateLabel;
+  $('dlProgressBar').style.width = '100%';
+  $('dlPercentText').textContent = '100%';
+  $('btnPauseResumeDl').style.display = 'none';
+
+  if (totalBytes > 0) {
+    $('dlSizeText').textContent = `已下载：${fmtBytes(totalBytes)} / ${fmtBytes(totalBytes)}`;
+  }
+  if (elapsedSec >= 1 && sessionBytes > 0) {
+    $('dlSpeedText').textContent = `平均速度：${fmtSpeed(sessionBytes / elapsedSec)}`;
+  } else {
+    $('dlSpeedText').textContent = '传输状态：已完成';
+  }
+  if (elapsedSec >= 1) {
+    $('dlEtaText').textContent = `总耗时：${fmtEta(Math.round(elapsedSec))}`;
+  } else {
+    $('dlEtaText').textContent = '耗时：< 1 秒';
+  }
+  if (state.dlLastMirrorLabel) {
+    $('dlMirrorText').textContent = `✅ 已完成下载（线路：${state.dlLastMirrorLabel}）`;
+  } else {
+    const curMirror = $('dlMirrorText').textContent || '';
+    if (curMirror.includes('当前使用线路：')) {
+      $('dlMirrorText').textContent = `${curMirror.replace(/^⚡?\s*当前使用线路：/, '✅ 已完成下载（线路：')}）`;
+    }
+  }
 }
 
 function getRequiredUsbBytes() {
@@ -534,6 +585,7 @@ async function runDownloadOnlyJob() {
   $('btnOpenImgFolder').style.display = 'inline-block';
 
   try {
+    beginDownloadTracking();
     const dlResult = await api.startDownload({
       url: latestV.url,
       fileName: latestV.fileName,
@@ -543,25 +595,27 @@ async function runDownloadOnlyJob() {
     });
 
     if (dlResult.status === 'paused') {
+      state.dlActive = false;
       state.dlPaused = true;
       state.jobRunning = false;
       $('dlStateText').textContent = '已暂停（进度已保存，随时可继续）';
+      $('dlSpeedText').textContent = '速度：已暂停';
+      $('dlEtaText').textContent = '剩余时间：已暂停';
       $('btnPauseResumeDl').textContent = '▶ 继续断点下载';
       return;
     }
     if (dlResult.status === 'cancelled') {
+      state.dlActive = false;
       state.jobRunning = false;
       $('dlStateText').textContent = '已取消下载';
+      $('dlSpeedText').textContent = '速度：--';
+      $('dlEtaText').textContent = '剩余时间：--';
       return;
     }
 
     state.currentImagePath = dlResult.filePath;
     state.jobRunning = false;
-    $('dlStageBadge').className = 'stage-badge done';
-    $('dlStateText').textContent = '✅ 系统镜像下载完成';
-    $('dlProgressBar').style.width = '100%';
-    $('dlPercentText').textContent = '100%';
-    $('btnPauseResumeDl').style.display = 'none';
+    applyDownloadCompletedUI(dlResult.sizeBytes || latestV.sizeBytes, '✅ 系统镜像下载完成');
     $('fixedFooter').style.display = 'none';
 
     // Refresh catalog so Step 1 immediately displays "已下载好"
@@ -573,6 +627,7 @@ async function runDownloadOnlyJob() {
     $('dlOnlySuccessPath').textContent = `已保存至：${dlResult.filePath}（大小 ${fmtBytes(dlResult.sizeBytes || latestV.sizeBytes)}），未对任何 U 盘或移动硬盘进行写入。`;
     $('downloadOnlySuccessCard').style.display = 'flex';
   } catch (err) {
+    state.dlActive = false;
     state.jobRunning = false;
     $('jobErrorText').textContent = err && err.message ? err.message : String(err);
     $('jobErrorCard').style.display = 'block';
@@ -643,13 +698,14 @@ async function runFullJob() {
 
       if (latestV.localStatus === 'complete') {
         imagePath = latestV.localPath;
+        state.dlActive = false;
         $('dlStageBadge').className = 'stage-badge done';
         $('dlStateText').textContent = '✅ 电脑里已下载完整，直接写盘';
         $('dlProgressBar').style.width = '100%';
         $('dlPercentText').textContent = '100%';
         $('dlSpeedText').textContent = '本地已缓存';
         $('dlSizeText').textContent = fmtBytes(latestV.localSize);
-        $('dlEtaText').textContent = '0 秒';
+        $('dlEtaText').textContent = '已完成';
         $('btnPauseResumeDl').style.display = 'none';
       } else {
         // High-speed multi-thread download with auto speed-test & failover!
@@ -661,6 +717,7 @@ async function runFullJob() {
         $('btnPauseResumeDl').style.display = 'inline-block';
         $('btnPauseResumeDl').textContent = '⏸ 暂停（支持断点续传）';
 
+        beginDownloadTracking();
         const dlResult = await api.startDownload({
           url: latestV.url,
           fileName: latestV.fileName,
@@ -670,24 +727,26 @@ async function runFullJob() {
         });
 
         if (dlResult.status === 'paused') {
+          state.dlActive = false;
           state.dlPaused = true;
           state.jobRunning = false;
           $('dlStateText').textContent = '已暂停（进度已保存，随时可继续）';
+          $('dlSpeedText').textContent = '速度：已暂停';
+          $('dlEtaText').textContent = '剩余时间：已暂停';
           $('btnPauseResumeDl').textContent = '▶ 继续断点下载';
           return;
         }
         if (dlResult.status === 'cancelled') {
+          state.dlActive = false;
           state.jobRunning = false;
           $('dlStateText').textContent = '已取消下载';
+          $('dlSpeedText').textContent = '速度：--';
+          $('dlEtaText').textContent = '剩余时间：--';
           return;
         }
 
         imagePath = dlResult.filePath;
-        $('dlStageBadge').className = 'stage-badge done';
-        $('dlStateText').textContent = '✅ 镜像下载完成';
-        $('dlProgressBar').style.width = '100%';
-        $('dlPercentText').textContent = '100%';
-        $('btnPauseResumeDl').style.display = 'none';
+        applyDownloadCompletedUI(dlResult.sizeBytes || latestV.sizeBytes, '✅ 镜像下载完成');
       }
     }
 
@@ -719,6 +778,7 @@ async function runFullJob() {
     $('jobSuccessCard').style.display = 'flex';
     state.jobRunning = false;
   } catch (err) {
+    state.dlActive = false;
     state.jobRunning = false;
     $('doNotUnplugBanner').style.display = 'none';
     $('jobErrorText').textContent = err && err.message ? err.message : String(err);
@@ -1121,6 +1181,7 @@ function bindEvents() {
       goToStep(backStep);
       return;
     }
+    state.dlActive = false;
     await api.cancelDownload();
     await api.cancelWrite();
     state.jobRunning = false;
@@ -1445,19 +1506,28 @@ function bindEvents() {
 
   // Live IPC progress subscriptions
   api.onDownloadProgress((p) => {
+    if (!state.dlActive) return;
     const pct = Math.min(100, Math.max(0, Number(p.percent) || 0));
+    const downloaded = Number(p.downloadedBytes) || 0;
+    if (state.dlStartBytes === null) {
+      state.dlStartBytes = downloaded;
+    }
+    if (downloaded > state.dlLastBytes) {
+      state.dlLastBytes = downloaded;
+    }
     $('dlProgressBar').style.width = `${pct}%`;
     $('dlPercentText').textContent = `${pct}%`;
     $('dlSpeedText').textContent = `速度：${fmtSpeed(p.speedBytesPerSec)}（${p.connections || 1} 线程）`;
     $('dlSizeText').textContent = `已下载：${fmtBytes(p.downloadedBytes)} / ${fmtBytes(p.totalBytes)}`;
     $('dlEtaText').textContent = `剩余时间：${fmtEta(p.etaSeconds)}`;
     if (p.mirrorLabel) {
+      state.dlLastMirrorLabel = p.mirrorLabel;
       $('dlMirrorText').textContent = `⚡ 当前使用线路：${p.mirrorLabel}`;
     }
   });
 
   api.onDownloadMirror((ev) => {
-    if (!ev) return;
+    if (!ev || !state.dlActive) return;
     if (ev.message) {
       $('dlMirrorText').textContent = `⚡ ${ev.message}`;
     }
