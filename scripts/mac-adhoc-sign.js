@@ -75,12 +75,16 @@ exports.default = async function macAdhocSign(context) {
     run('codesign', ['--force', '--sign', '-', item.fullPath]);
   }
 
-  // 2. Sign nested helper executables inside frameworks / Helpers directories (e.g. crashpad handler)
+  // 2. Sign nested helper executables inside Helpers directories (e.g. chrome_crashpad_handler).
+  // Do NOT sign Contents/MacOS/* executables of .app bundles here: signing an .app's main
+  // executable triggers bundle validation before its nested .framework subcomponents are signed,
+  // which fails on unsigned x64 Electron Framework.framework. Each .app signs its own MacOS binary
+  // when the bundle itself is signed in steps 3 and 4.
   const helperBins = entries
     .filter((e) => {
       if (e.isDir) return false;
       const norm = e.fullPath.split(path.sep).join('/');
-      if (!/\/(Helpers|MacOS)\//.test(norm)) return false;
+      if (!/\/Helpers\//.test(norm)) return false;
       try {
         const st = fs.statSync(e.fullPath);
         return (st.mode & 0o111) !== 0;
