@@ -1,8 +1,8 @@
 {
-  "catalogVersion": "2026.12.27",
+  "catalogVersion": "2026.12.30",
   "remoteCatalogUrl": "",
   "notices": [
-    "建议 macOS 10.13.6 起步才支持新版微信等常用软件",
+    "微信支持说明：10.12 及以下不支持微信，10.13～11 支持老版微信，12 及以上支持新版微信",
     "系统版本越高对老款 Mac 硬件要求越高，建议按下方“按电脑年份推荐”选择最流畅的版本",
     "支持多线路自动测速择优与断线自动切换；在 Mac 上制作 11 及以上系统还可自动走苹果官方高速 CDN"
   ],
@@ -24,6 +24,7 @@
       "yearMin": 2006,
       "yearMax": 2009,
       "wechatSupported": false,
+      "wechatLevel": "none",
       "badge": "超老机型",
       "sizeBytes": 4719445248,
       "uncompressedBytes": 5148325888,
@@ -51,7 +52,7 @@
           "platform": "all"
         }
       ],
-      "notes": "适合 2009 年前老款 Intel Mac，不支持新版微信。"
+      "notes": "适合 2009 年前老款 Intel Mac，不支持微信。"
     },
     {
       "id": "10.8.5",
@@ -62,6 +63,7 @@
       "yearMin": 2007,
       "yearMax": 2009,
       "wechatSupported": false,
+      "wechatLevel": "none",
       "badge": "超老机型",
       "sizeBytes": 4451702165,
       "uncompressedBytes": 4860000000,
@@ -89,7 +91,7 @@
           "platform": "all"
         }
       ],
-      "notes": "适合 2009 年前老款 Mac，不支持新版微信。"
+      "notes": "适合 2009 年前老款 Mac，不支持微信。"
     },
     {
       "id": "10.9.5",
@@ -100,6 +102,7 @@
       "yearMin": 2007,
       "yearMax": 2010,
       "wechatSupported": false,
+      "wechatLevel": "none",
       "badge": "经典轻快",
       "sizeBytes": 5364146582,
       "uncompressedBytes": 5920000000,
@@ -118,7 +121,7 @@
           "platform": "all"
         }
       ],
-      "notes": "老机轻快版，不支持新版微信。"
+      "notes": "老机轻快版，不支持微信。"
     },
     {
       "id": "10.10.5",
@@ -129,6 +132,7 @@
       "yearMin": 2009,
       "yearMax": 2012,
       "wechatSupported": false,
+      "wechatLevel": "none",
       "badge": "老机适配",
       "sizeBytes": 5740744704,
       "uncompressedBytes": 6350000000,
@@ -156,7 +160,7 @@
           "platform": "all"
         }
       ],
-      "notes": "扁平化经典系统，不支持新版微信。"
+      "notes": "扁平化经典系统，不支持微信。"
     },
     {
       "id": "10.11.6",
@@ -167,6 +171,7 @@
       "yearMin": 2009,
       "yearMax": 2014,
       "wechatSupported": false,
+      "wechatLevel": "none",
       "badge": "稳定老版",
       "sizeBytes": 6235652096,
       "uncompressedBytes": 6850000000,
@@ -194,7 +199,7 @@
           "platform": "all"
         }
       ],
-      "notes": "老款 MacBook 经典稳定版，不支持新版微信。"
+      "notes": "老款 MacBook 经典稳定版，不支持微信。"
     },
     {
       "id": "10.12.6",
@@ -205,6 +210,7 @@
       "yearMin": 2010,
       "yearMax": 2014,
       "wechatSupported": false,
+      "wechatLevel": "none",
       "badge": "老机流畅",
       "sizeBytes": 5046586573,
       "uncompressedBytes": 5600000000,
@@ -232,7 +238,7 @@
           "platform": "all"
         }
       ],
-      "notes": "适合 2010～2014 年电脑，不支持新版微信。"
+      "notes": "适合 2010～2014 年电脑，不支持微信。"
     },
     {
       "id": "10.13.6",
@@ -243,7 +249,8 @@
       "yearMin": 2010,
       "yearMax": 2017,
       "wechatSupported": true,
-      "badge": "微信起步推荐",
+      "wechatLevel": "legacy",
+      "badge": "老机起步推荐",
       "sizeBytes": 5256744244,
       "uncompressedBytes": 5800000000,
       "minUsbGb": 8,
@@ -270,7 +277,7 @@
           "platform": "all"
         }
       ],
-      "notes": "支持微信的最低推荐版本！老款电脑兼顾流畅与日常软件的首选。"
+      "notes": "支持老版微信的最低推荐版本！老款电脑兼顾流畅与日常软件的首选。"
     },
     {
       "id": "10.14.6",
@@ -281,6 +288,7 @@
       "yearMin": 2012,
       "yearMax": 2018,
       "wechatSupported": true,
+      "wechatLevel": "legacy",
       "badge": "深色模式经典",
       "sizeBytes": 6066642944,
       "uncompressedBytes": 6700000000,
@@ -308,7 +316,7 @@
           "platform": "all"
         }
       ],
-      "notes": "支持微信与深色模式，最后一个支持 32 位老软件的经典版本。"
+      "notes": "支持老版微信与深色模式，最后一个支持 32 位老软件的经典版本。"
     },
     {
       "id": "10.15.7",
@@ -319,6 +327,7 @@
       "yearMin": 2012,
       "yearMax": 2020,
       "wechatSupported": true,
+      "wechatLevel": "legacy",
       "badge": "老机黄金版",
       "sizeBytes": 8278550118,
       "uncompressedBytes": 9200000000,
@@ -346,7 +355,7 @@
           "platform": "all"
         }
       ],
-      "notes": "2012～2017 年 Intel Mac 养老神版，需 16GB 及以上 U 盘。"
+      "notes": "2012～2017 年 Intel Mac 养老神版，支持老版微信，需 16GB 及以上 U 盘。"
     },
     {
       "id": "11.7.2",
@@ -358,6 +367,7 @@
       "yearMin": 2014,
       "yearMax": 2020,
       "wechatSupported": true,
+      "wechatLevel": "legacy",
       "badge": "全新界面",
       "sizeBytes": 13078177382,
       "uncompressedBytes": 14600000000,
@@ -385,7 +395,7 @@
           "platform": "all"
         }
       ],
-      "notes": "现代圆角界面，兼容 Intel 与首代 M1，需 16GB 及以上 U 盘。"
+      "notes": "现代圆角界面，兼容 Intel 与首代 M1，支持老版微信，需 16GB 及以上 U 盘。"
     },
     {
       "id": "12.6.2",
@@ -397,6 +407,7 @@
       "yearMin": 2015,
       "yearMax": 2021,
       "wechatSupported": true,
+      "wechatLevel": "latest",
       "badge": "口碑均衡",
       "sizeBytes": 13131864474,
       "uncompressedBytes": 14700000000,
@@ -424,7 +435,7 @@
           "platform": "all"
         }
       ],
-      "notes": "非常稳定省电的均衡版本，适合 2015～2021 年 Mac，需 16GB 及以上 U 盘。"
+      "notes": "支持新版微信，非常稳定省电的均衡版本，适合 2015～2021 年 Mac，需 16GB 及以上 U 盘。"
     },
     {
       "id": "13.6",
@@ -436,6 +447,7 @@
       "yearMin": 2017,
       "yearMax": 2022,
       "wechatSupported": true,
+      "wechatLevel": "latest",
       "badge": "主流常用",
       "sizeBytes": 12702367744,
       "uncompressedBytes": 14300000000,
@@ -463,7 +475,7 @@
           "platform": "all"
         }
       ],
-      "notes": "软件兼容性极佳，适合 2017～2022 年机型，需 16GB 及以上 U 盘。"
+      "notes": "支持新版微信，软件兼容性极佳，适合 2017～2022 年机型，需 16GB 及以上 U 盘。"
     },
     {
       "id": "14.7",
@@ -475,6 +487,7 @@
       "yearMin": 2018,
       "yearMax": 2023,
       "wechatSupported": true,
+      "wechatLevel": "latest",
       "badge": "稳定新系统",
       "sizeBytes": 14506254336,
       "uncompressedBytes": 16500000000,
@@ -502,7 +515,7 @@
           "platform": "all"
         }
       ],
-      "notes": "桌面小组件与动态壁纸，建议 32GB 及以上 U 盘。"
+      "notes": "支持新版微信、桌面小组件与动态壁纸，建议 32GB 及以上 U 盘。"
     },
     {
       "id": "15.6",
@@ -514,6 +527,7 @@
       "yearMin": 2019,
       "yearMax": 2024,
       "wechatSupported": true,
+      "wechatLevel": "latest",
       "badge": "热门新版",
       "sizeBytes": 16569602319,
       "uncompressedBytes": 18790000000,
@@ -532,7 +546,7 @@
           "platform": "all"
         }
       ],
-      "notes": "较新机型首选，解压后约 18.8GB，请准备 32GB 及以上 U 盘或移动硬盘。"
+      "notes": "支持新版微信，较新机型首选，解压后约 18.8GB，请准备 32GB 及以上 U 盘或移动硬盘。"
     },
     {
       "id": "26.6.2",
@@ -544,6 +558,7 @@
       "yearMin": 2020,
       "yearMax": 2025,
       "wechatSupported": true,
+      "wechatLevel": "latest",
       "badge": "新一代",
       "sizeBytes": 19435000000,
       "uncompressedBytes": 21650000000,
@@ -571,7 +586,7 @@
           "platform": "all"
         }
       ],
-      "notes": "适合 2020～2025 年新款 Mac，解压后约 21.7GB，需 32GB 及以上 U 盘或移动硬盘。"
+      "notes": "支持新版微信，适合 2020～2025 年新款 Mac，解压后约 21.7GB，需 32GB 及以上 U 盘或移动硬盘。"
     },
     {
       "id": "27.3.1",
@@ -583,6 +598,7 @@
       "yearMin": 2021,
       "yearMax": 2027,
       "wechatSupported": true,
+      "wechatLevel": "latest",
       "badge": "最新版",
       "sizeBytes": 18030000000,
       "uncompressedBytes": 19720000000,
@@ -601,7 +617,7 @@
           "platform": "all"
         }
       ],
-      "notes": "适合 2021 年及以后 M 系列芯片 Mac，需 32GB 及以上 U 盘或移动硬盘。"
+      "notes": "支持新版微信，适合 2021 年及以后 M 系列芯片 Mac，需 32GB 及以上 U 盘或移动硬盘。"
     }
   ]
 }

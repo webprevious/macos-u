@@ -3,6 +3,51 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const STARTUP_LOG_PATH = path.join(os.tmpdir(), 'xiaoguo-macos-usb-startup.log');
+
+function appendStartupLog(level, message) {
+  try {
+    const line = `[${new Date().toISOString()}] [${level}] ${message}\n`;
+    fs.appendFileSync(STARTUP_LOG_PATH, line, 'utf8');
+  } catch (_) {
+    // ignore log write failures
+  }
+}
+
+function showFatalErrorDialog(title, err) {
+  const detail = err && err.stack ? err.stack : String(err || '未知错误');
+  appendStartupLog('ERROR', `${title}: ${detail}`);
+  try {
+    dialog.showErrorBox(
+      title,
+      `程序启动或运行遇到异常：\n\n${err && err.message ? err.message : String(err || '未知错误')}\n\n详细日志已保存至：\n${STARTUP_LOG_PATH}\n\n建议：请确认杀毒软件未拦截本软件，或右键「以管理员身份运行」重试。`
+    );
+  } catch (_) {
+    // ignore if dialog unavailable before ready
+  }
+}
+
+// 1. Disable GPU hardware acceleration globally (prevents Win7/Win10 old GPU / RDP silent no-window freeze)
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('disable-gpu');
+app.commandLine.appendSwitch('disable-gpu-compositing');
+
+// 2. Global uncaught error handlers so the app NEVER dies silently without telling the user
+process.on('uncaughtException', (err) => {
+  showFatalErrorDialog('小果Mac启动盘启动异常', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  appendStartupLog('WARN', `UnhandledRejection: ${reason && reason.stack ? reason.stack : String(reason)}`);
+});
+
+// 3. Single-instance lock: prevent ghost/duplicate instances; focus existing window on second double-click
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  appendStartupLog('INFO', 'Secondary instance detected, forwarding focus to existing instance and exiting.');
+  app.quit();
+}
+
 const { loadActiveCatalog, refreshRemoteCatalog, annotateLocalDownloadStatus } = require('./catalog');
 const { fetchAppleOfficialInstallers } = require('./apple-catalog');
 const {
@@ -99,12 +144,42 @@ function createWindow() {
     }
   });
 
-  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
-  mainWindow.once('ready-to-show', () => {
+  let windowShown = false;
+  const ensureWindowVisible = (reason) => {
+    if (windowShown || !mainWindow || mainWindow.isDestroyed()) return;
+    windowShown = true;
+    appendStartupLog('INFO', `Showing main window (${reason})`);
     mainWindow.show();
+    mainWindow.focus();
+  };
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html')).catch((err) => {
+    showFatalErrorDialog('加载界面失败', err);
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    ensureWindowVisible('ready-to-show');
+  });
+
+  // Fallback timer: force-show window after 2.5s even if ready-to-show never fires on quirks GPU/RDP
+  const forceShowTimer = setTimeout(() => {
+    ensureWindowVisible('fallback-timeout');
+  }, 2500);
+
+  mainWindow.webContents.on('did-fail-load', (_, errorCode, errorDescription) => {
+    ensureWindowVisible('did-fail-load');
+    showFatalErrorDialog('页面加载失败', new Error(`错误码 ${errorCode}：${errorDescription}`));
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_, details) => {
+    showFatalErrorDialog(
+      '渲染进程异常退出',
+      new Error(`原因：${details && details.reason ? details.reason : 'unknown'}（exitCode=${details && details.exitCode}）`)
+    );
   });
 
   mainWindow.on('closed', () => {
+    clearTimeout(forceShowTimer);
     mainWindow = null;
   });
 }
@@ -374,45 +449,59 @@ function registerIpc() {
   });
 }
 
-app.whenReady().then(() => {
-  autoUpdater = new SilentAutoUpdater({
-    currentVersion: app.getVersion(),
-    userDataDir: app.getPath('userData'),
-    onStateChange: (st) => sendToRenderer('update:state', st)
+if (gotSingleInstanceLock) {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 
-  registerIpc();
-  createWindow();
+  app.whenReady().then(() => {
+    appendStartupLog(
+      'INFO',
+      `App ready: v${app.getVersion()} platform=${process.platform} arch=${process.arch} release=${os.release()}`
+    );
+    autoUpdater = new SilentAutoUpdater({
+      currentVersion: app.getVersion(),
+      userDataDir: app.getPath('userData'),
+      onStateChange: (st) => sendToRenderer('update:state', st)
+    });
 
-  // Immediately check for latest version on every startup (mandatory update gate)
-  if (autoUpdater) {
-    autoUpdater.checkAndSilentDownload({ manual: false }).catch(() => {});
-  }
+    registerIpc();
+    createWindow();
 
-  // On macOS, silently refresh live Apple Official CDN InstallAssistant.pkg catalog in background
-  if (process.platform === 'darwin') {
-    const userDataDir = app.getPath('userData');
-    fetchAppleOfficialInstallers(userDataDir)
-      .then(async (appleOfficialMap) => {
-        if (appleOfficialMap && Object.keys(appleOfficialMap).length > 0) {
-          const settings = await loadSettings();
-          const catalog = loadActiveCatalog(userDataDir);
-          const annotated = annotateLocalDownloadStatus(catalog, settings.downloadDir, {
-            userDataDir,
-            appleOfficialMap
-          });
-          sendToRenderer('catalog:updated', annotated);
-        }
-      })
-      .catch(() => {
-        // non-fatal when offline
-      });
-  }
+    // Immediately check for latest version on every startup (mandatory update gate)
+    if (autoUpdater) {
+      autoUpdater.checkAndSilentDownload({ manual: false }).catch(() => {});
+    }
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    // On macOS, silently refresh live Apple Official CDN InstallAssistant.pkg catalog in background
+    if (process.platform === 'darwin') {
+      const userDataDir = app.getPath('userData');
+      fetchAppleOfficialInstallers(userDataDir)
+        .then(async (appleOfficialMap) => {
+          if (appleOfficialMap && Object.keys(appleOfficialMap).length > 0) {
+            const settings = await loadSettings();
+            const catalog = loadActiveCatalog(userDataDir);
+            const annotated = annotateLocalDownloadStatus(catalog, settings.downloadDir, {
+              userDataDir,
+              appleOfficialMap
+            });
+            sendToRenderer('catalog:updated', annotated);
+          }
+        })
+        .catch(() => {
+          // non-fatal when offline
+        });
+    }
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
   });
-});
+}
 
 app.on('window-all-closed', () => {
   downloader.pause();

@@ -155,16 +155,35 @@ function createSyntheticUdifDmg(filePath) {
   return expectedDisk;
 }
 
-test('Builtin catalog contains all 16 macOS versions with valid metadata', () => {
+test('Builtin catalog contains all 16 macOS versions with valid metadata and 3-tier WeChat labels', () => {
   const catalog = loadBuiltinCatalog();
   assert.equal(validateCatalog(catalog), true);
   assert.equal(catalog.versions.length, 16);
-  const v1013 = catalog.versions.find((v) => v.id === '10.13.6');
-  assert.ok(v1013);
-  assert.equal(v1013.wechatSupported, true);
-  const v1012 = catalog.versions.find((v) => v.id === '10.12.6');
-  assert.equal(v1012.wechatSupported, false);
-  const v27 = catalog.versions.find((v) => v.id === '27.3.1');
+
+  const byId = new Map(catalog.versions.map((v) => [v.id, v]));
+  // <= 10.12: none, notes mention 不支持微信
+  for (const id of ['10.7.5', '10.8.5', '10.9.5', '10.10.5', '10.11.6', '10.12.6']) {
+    const v = byId.get(id);
+    assert.equal(v.wechatSupported, false);
+    assert.equal(v.wechatLevel, 'none');
+    assert.match(v.notes, /不支持微信/);
+  }
+  // 10.13 ~ 11: legacy WeChat
+  for (const id of ['10.13.6', '10.14.6', '10.15.7', '11.7.2']) {
+    const v = byId.get(id);
+    assert.equal(v.wechatSupported, true);
+    assert.equal(v.wechatLevel, 'legacy');
+    assert.match(v.notes, /支持老版微信/);
+  }
+  // 12+: latest WeChat
+  for (const id of ['12.6.2', '13.6', '14.7', '15.6', '26.6.2', '27.3.1']) {
+    const v = byId.get(id);
+    assert.equal(v.wechatSupported, true);
+    assert.equal(v.wechatLevel, 'latest');
+    assert.match(v.notes, /支持新版微信/);
+  }
+
+  const v27 = byId.get('27.3.1');
   assert.ok(v27 && v27.minUsbGb >= 32);
 });
 

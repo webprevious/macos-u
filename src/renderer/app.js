@@ -197,6 +197,38 @@ function renderYearChips() {
   }
 }
 
+function compareMacVersionId(aId, bId) {
+  const pa = String(aId || '')
+    .split('.')
+    .map((x) => parseInt(x, 10) || 0);
+  const pb = String(bId || '')
+    .split('.')
+    .map((x) => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+function getWechatTier(v) {
+  if (v && v.wechatLevel) return v.wechatLevel;
+  if (compareMacVersionId(v && v.id, '12.0.0') >= 0) return 'latest';
+  if (compareMacVersionId(v && v.id, '10.13.0') >= 0) return 'legacy';
+  return 'none';
+}
+
+function sortVersionsForDisplay(versions, selectedVersion) {
+  const asc = [...(versions || [])].sort((a, b) => compareMacVersionId(a.id, b.id));
+  if (!selectedVersion) return asc;
+  const selIdx = asc.findIndex((v) => v.id === selectedVersion.id);
+  if (selIdx < 0) return asc;
+  // #1 is the selected version, followed by higher versions in ascending order (e.g. 10.13 -> 10.14 -> 10.15 -> 11 -> 12...),
+  // and older versions (< selected) in ascending order at the end.
+  return [asc[selIdx], ...asc.slice(selIdx + 1), ...asc.slice(0, selIdx)];
+}
+
 function renderVersionGrid() {
   const grid = $('versionGrid');
   grid.innerHTML = '';
@@ -207,15 +239,7 @@ function renderVersionGrid() {
     if (yr) recSet = new Set(yr.recommendedIds || []);
   }
 
-  // Sort recommended to the top when a year range is picked
-  const list = [...(state.catalog.versions || [])];
-  if (recSet.size > 0) {
-    list.sort((a, b) => {
-      const ar = recSet.has(a.id) ? 0 : 1;
-      const br = recSet.has(b.id) ? 0 : 1;
-      return ar - br;
-    });
-  }
+  const list = sortVersionsForDisplay(state.catalog.versions || [], state.selectedVersion);
 
   for (const v of list) {
     const isSelected = state.selectedVersion && state.selectedVersion.id === v.id;
@@ -234,11 +258,16 @@ function renderVersionGrid() {
     if (v.hasAppleOfficial) tags.push('<span class="tag tag-apple">🍎 苹果官方满速源</span>');
     if (v.mirrors && v.mirrors.length > 1) tags.push(`<span class="tag tag-multi">${v.mirrors.length} 条线路</span>`);
     if (v.badge) tags.push(`<span class="tag tag-badge">${v.badge}</span>`);
-    if (v.wechatSupported) {
-      tags.push('<span class="tag tag-wx">✓ 支持微信</span>');
+
+    const wxTier = getWechatTier(v);
+    if (wxTier === 'latest') {
+      tags.push('<span class="tag tag-wx">✓ 支持新版微信</span>');
+    } else if (wxTier === 'legacy') {
+      tags.push('<span class="tag tag-wx-legacy">✓ 支持老版微信</span>');
     } else {
-      tags.push('<span class="tag tag-nowx">不支持新版微信</span>');
+      tags.push('<span class="tag tag-nowx">✕ 不支持微信</span>');
     }
+
     if (v.localStatus === 'complete') {
       tags.push('<span class="tag tag-cached">✅ 已下载好</span>');
     } else if (v.localStatus === 'partial') {

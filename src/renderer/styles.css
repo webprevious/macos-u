@@ -423,9 +423,14 @@ body {
   color: #137333;
 }
 
+.tag-wx-legacy {
+  background: #e6f3ff;
+  color: #0b5cab;
+}
+
 .tag-nowx {
-  background: #f1f3f6;
-  color: #6b7280;
+  background: #fdecec;
+  color: #b42318;
 }
 
 .tag-badge {
